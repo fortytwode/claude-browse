@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Linked Git worktrees cannot overwrite installed launcher links.** Run
   `./install.sh` from a permanent clone or an extracted release so the launchers
   still work after a temporary worktree is removed.
+- **Codex Browse can reopen threads with missing history ancestors.** When a
+  parent transcript is unavailable, Browse opens a new continuation using
+  surviving history and leaves existing transcripts intact.
 - **SSH sessions keep Codex's native scrollable transcript.** Browser launches
   and the `codexmobile` compatibility command use compact native presentation
   while preserving the composer, approvals, and saved threads.
