@@ -12,6 +12,16 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BIN_DIR="$HOME/.local/bin"
 
+# Linked worktrees can disappear while their launcher symlinks remain.
+if [ -f "$SCRIPT_DIR/.git" ]; then
+    GIT_METADATA_DIR="$(git rev-parse --resolve-git-dir "$SCRIPT_DIR/.git")"
+    if [ -f "$GIT_METADATA_DIR/commondir" ]; then
+        printf '%s\n' "Installation from a linked Git worktree would leave launchers pointing to that worktree." \
+            "Run ./install.sh from a permanent clone or an extracted release." >&2
+        exit 1
+    fi
+fi
+
 mkdir -p "$BIN_DIR"
 
 for tool in claude-browse codex-browse gemini-browse copilot-browse cursor-browse codex-mobile-json codexmobile agent-board; do

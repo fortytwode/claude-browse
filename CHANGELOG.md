@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **Linked Git worktrees cannot overwrite installed launcher links.** Run
+  `./install.sh` from a permanent clone or an extracted release so the launchers
+  still work after a temporary worktree is removed.
 - **SSH sessions keep Codex's native scrollable transcript.** Browser launches
   and the `codexmobile` compatibility command use compact native presentation
   while preserving the composer, approvals, and saved threads.
