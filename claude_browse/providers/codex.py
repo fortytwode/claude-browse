@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import urllib.request
+import uuid
 
 from .base import ProviderSpec
 from .common import (
@@ -240,6 +241,34 @@ def load_session_turns_since(
 def list_session_files() -> list[str]:
     pattern = os.path.join(CODEX_SESSIONS_DIR, "**", "*.jsonl")
     return sorted(glob.glob(pattern, recursive=True))
+
+
+def has_missing_history_ancestor(session_path: str) -> bool:
+    """Check the local paginated lineage before handing off to native Codex."""
+    codex_home = os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex")
+    seen: set[str] = set()
+    while True:
+        try:
+            with open(session_path, "rb") as rollout:
+                record = json.loads(rollout.readline())
+            metadata = record["payload"]
+            if record["type"] != "session_meta" or metadata.get("history_mode") != "paginated":
+                return False
+            ancestor = str(uuid.UUID(metadata["history_base"]["thread_id"]))
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            # Leave malformed or unreadable metadata to native Codex.
+            return False
+        if ancestor in seen:
+            return False
+        seen.add(ancestor)
+        for directory in ("sessions", "archived_sessions"):
+            pattern = os.path.join(glob.escape(codex_home), directory, "**", f"rollout-*-{ancestor}.jsonl")
+            source = next((path for path in glob.iglob(pattern, recursive=True) if os.path.isfile(path)), None)
+            if source:
+                session_path = source
+                break
+        else:
+            return True
 
 
 def _list_session_files_newest_first() -> list[str]:

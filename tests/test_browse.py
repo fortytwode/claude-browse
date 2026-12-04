@@ -2032,6 +2032,47 @@ def test_native_resume_missing_codex_rollout_uses_history_continuation(monkeypat
     assert "rollout is missing" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("ancestor_present", [False, True])
+def test_native_resume_checks_paginated_codex_ancestors(monkeypatch, tmp_path, capsys, ancestor_present):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    root = tmp_path / "sessions"
+    root.mkdir()
+    archived = tmp_path / "archived_sessions"
+    archived.mkdir()
+    leaf_id = "00000000-0000-4000-8000-000000000001"
+    parent_id = "00000000-0000-4000-8000-000000000002"
+    ancestor_id = "00000000-0000-4000-8000-000000000003"
+
+    def rollout(directory, thread_id, parent_id=None):
+        path = directory / f"rollout-2026-11-19T11-07-51-{thread_id}.jsonl"
+        payload = {"id": thread_id, "history_mode": "paginated"}
+        if parent_id:
+            payload["history_base"] = {"thread_id": parent_id}
+        path.write_text(json.dumps({"type": "session_meta", "payload": payload}) + "\n")
+        return path
+
+    leaf = rollout(root, leaf_id, parent_id)
+    rollout(root, parent_id, ancestor_id)
+    if ancestor_present:
+        rollout(archived, ancestor_id)
+    monkeypatch.setattr(browse, "_require_binary", lambda provider: None)
+    monkeypatch.setattr(browse, "_session_holder", lambda *args: None)
+    execd = []
+    handoffs = []
+    monkeypatch.setattr(browse.os, "execvp", lambda binary, args: execd.append(args))
+    monkeypatch.setattr(browse, "_continue_in_provider", lambda *args, **kwargs: handoffs.append(kwargs))
+
+    browse._native_resume(_info(provider="codex", path=str(leaf)), "codex", leaf_id, str(tmp_path), (), True)
+
+    if ancestor_present:
+        assert execd and "fork" in execd[0] and leaf_id in execd[0]
+        assert handoffs == []
+    else:
+        assert handoffs == [{"wait_for_input": True}]
+        assert not execd
+        assert "ancestor rollout is missing" in capsys.readouterr().out
+
+
 def test_native_resume_no_fork_flag_skips_collision_check(monkeypatch):
     """--no-fork restores the old attach-anyway behavior."""
     from claude_browse.board import commands as board_commands

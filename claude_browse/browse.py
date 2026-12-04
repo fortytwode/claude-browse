@@ -30,6 +30,7 @@ from .core import (
     write_import_file,
 )
 from .providers import get_provider, provider_entries, provider_ids
+from .providers.codex import has_missing_history_ancestor
 from .providers.common import canonicalize_path
 from .query import QueryPlan, build_query_plan
 from .work_state import (
@@ -1300,12 +1301,23 @@ def _native_resume(
 
     # Codex can retain state and user history after its rollout is removed.
     # Native fork and resume both require the rollout.
-    if provider == "codex" and session.get("path") and not os.path.isfile(session["path"]):
-        print("CodeX rollout is missing; starting a continuation from saved history...")
-        _continue_in_provider(
-            session, "codex", "codex", cwd, prefixes, yolo, relocate=True,
-        )
-        return
+    if provider == "codex" and (session_path := session.get("path")):
+        if not os.path.isfile(session_path):
+            print("CodeX rollout is missing; starting a continuation from saved history...")
+            _continue_in_provider(
+                session, "codex", "codex", cwd, prefixes, yolo, relocate=True,
+            )
+            return
+        if has_missing_history_ancestor(session_path):
+            print(
+                "CodeX ancestor rollout is missing; starting a continuation "
+                "from the selected thread's recent messages..."
+            )
+            _continue_in_provider(
+                session, "codex", "codex", cwd, prefixes, yolo,
+                wait_for_input=True,
+            )
+            return
 
     # CodeX's native fork materializes the parent transcript.  It is the
     # right semantic default for ordinary threads, but a multi-gigabyte parent
@@ -1402,6 +1414,7 @@ def _continue_in_provider(
     reenter_topic: bool = False,
     relocate: bool = False,
     compact_continuation: bool = False,
+    wait_for_input: bool = False,
 ) -> None:
     target_spec = get_provider(target_provider)
     target_name = target_spec.display_name
@@ -1431,7 +1444,13 @@ def _continue_in_provider(
             sys.exit(1)
 
         import_dir = os.path.dirname(import_path) or cwd
-        if reenter_topic:
+        if wait_for_input:
+            prompt = (
+                f"Read the recovered conversation brief at {import_path} as historical context. "
+                "Some earlier messages are unavailable. Summarize where the conversation left off, "
+                "then wait for my next message before taking further action."
+            )
+        elif reenter_topic:
             prompt = (
                 f"Continue the imported {provider_display_name(source_provider)} session "
                 f"context from {import_path}. Treat it as prior conversation state, "
