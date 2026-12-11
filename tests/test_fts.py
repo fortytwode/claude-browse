@@ -3086,3 +3086,52 @@ def test_pasted_url_matches_complete_link_in_later_turn_in_browse_and_board(db):
         assert search(db, url.replace("notes", "missing")) == []
     assert fts.matching_session_ids(db, url, candidate_sids=candidates) == ["mentions_link"]
     assert fts.matching_session_ids(db, url, candidate_sids=candidates[1:]) == []
+
+
+@pytest.mark.parametrize("query", ["orbital", "orbital launch checklist"])
+def test_ranked_keeps_nested_folder_in_large_candidate_pools(db, query):
+    for i in range(205):
+        _seed(db, f"remote-{i}", query, cwd="/work/app-old", timestamp="2026-05-01")
+    _seed(db, "local", query, provider="codex", cwd="/work/app/apple", timestamp="2025-01-01")
+
+    results = fts.search_ranked(db, query, limit=1, current_cwd="/work/app")
+    assert [r["session_id"] for r in results] == ["local"]
+
+
+@pytest.mark.parametrize("search", [fts.search, fts.search_ranked])
+def test_folder_search_relaxes_only_within_the_requested_subtree(db, search):
+    _seed(db, "other", "orbital launch", cwd="/work/app-old")
+    _seed(db, "near", "orbital project launch", cwd="/work/app/ios", provider="codex")
+    _seed(db, "case", "orbital launch", cwd="/work/APP/android")
+
+    assert {r["session_id"] for r in search(db, "orbital launch")} == {"other", "case"}
+    rows = search(db, "orbital launch", cwd_filter="/work/app/", limit=1)
+    assert [r["session_id"] for r in rows] == ["near"]
+    assert rows[0]["phrase_fallback"]
+
+
+@pytest.mark.parametrize("query", ["orbital", '"the orbital capsule is ready to launch"'])
+def test_fresh_turn_hits_survive_session_index_decoys(db, query):
+    _seed(db, "decoy", "orbital elsewhere", cwd="/work/app-old")
+    _seed(db, "fresh", "old project notes", provider="codex", cwd="/work/app/ios",
+          segments=[("assistant", "The orbital capsule is ready to launch", "2026-05-02")])
+    for search in (fts.search, fts.search_ranked):
+        rows = search(db, query, cwd_filter="/work/app")
+        assert [r["session_id"] for r in rows] == ["fresh"]
+        assert rows[0]["match_segment_idx"] == 1
+        assert "orbital" in rows[0]["context"].lower()
+    assert fts.matching_session_ids(db, query, candidate_sids=["fresh"]) == ["fresh"]
+
+
+def test_exact_sentence_keeps_verified_turn_when_keywords_match_elsewhere(db):
+    sentence = "The orbital capsule has departed for Jupiter"
+    _seed(db, "mixed", "intro", provider="codex", segments=[
+        ("assistant", "The orbital capsule\nhas departed for Jupiter.", "2026-04-01"),
+        *(("user", "unrelated", "2026-05-01") for _ in range(6)),
+        ("assistant", "The orbital capsule has finally departed for Jupiter.", "2026-05-02"),
+    ])
+    row, = fts.search_ranked(db, sentence)
+    excerpt = row["context"].replace("\x01", "").replace("\x02", "")
+    assert sentence in " ".join(excerpt.split())
+    assert row["match_timestamp"] == "2026-04-01"
+    assert row["match_segment_idx"] == 1

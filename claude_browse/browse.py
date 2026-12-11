@@ -828,10 +828,12 @@ try:
         import os as _os
         if _os.environ.get("CLAUDE_BROWSE_RANKER") == "current":
             ranker = "current"
-            results = fts.search(conn, q, limit=LIMIT)
+            results = fts.search(conn, q, limit=LIMIT, cwd_filter=CWD_FILTER)
         else:
             ranker = "v1"
-            results = fts.search_ranked(conn, q, limit=LIMIT, current_cwd=CURRENT_CWD)
+            results = fts.search_ranked(
+                conn, q, limit=LIMIT, current_cwd=CURRENT_CWD, cwd_filter=CWD_FILTER
+            )
     else:
         if CWD_FILTER:
             results = fts.sessions_for_cwd(conn, CWD_FILTER, limit=LIMIT)
@@ -844,17 +846,6 @@ finally:
     # A leaked read connection pins the WAL against checkpoints for the
     # process lifetime; close before the (non-DB) logging work below.
     conn.close()
-
-if CWD_FILTER:
-    # Boundary-aware: /w/app must not match /w/app-legacy. Mirrors
-    # fts.sessions_for_cwd's exact-or-subdirectory semantics so the typed-query
-    # path scopes identically to the empty-query path.
-    _base = CWD_FILTER.rstrip("/")
-    results = [
-        r for r in results
-        if (r.get("cwd") or "") == _base
-        or (r.get("cwd") or "").startswith(_base + "/")
-    ]
 
 search_log.log_search(
     q,

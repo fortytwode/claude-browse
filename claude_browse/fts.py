@@ -1606,6 +1606,8 @@ def _exact_identifier_results(
     conn: sqlite3.Connection,
     query: str,
     limit: int,
+    *,
+    cwd_filter: str | None = None,
 ) -> list[dict]:
     terms = _exact_identifier_terms(query)
     if not terms:
@@ -1655,6 +1657,7 @@ def _exact_identifier_results(
         else:
             clauses.append(f"{haystack} LIKE ? ESCAPE '\\'")
             params.append(f"%{_escape_like(term)}%")
+    scope, scope_params = _folder_sid_clause("s.sid", cwd_filter)
     where = " OR ".join(clauses)
     rows = conn.execute(
         f"""
@@ -1663,11 +1666,11 @@ def _exact_identifier_results(
                '' AS context
         FROM sessions_fts
         JOIN sessions s ON s.sid = sessions_fts.sid
-        WHERE {where}
+        WHERE ({where}) {scope}
         ORDER BY s.last_timestamp DESC, s.mtime DESC
         LIMIT ?
         """,
-        [*params, limit],
+        [*params, *scope_params, limit],
     ).fetchall()
 
     results: list[dict] = []
@@ -2366,6 +2369,7 @@ def _semantic_window_matches(
     *,
     plan: QueryPlan,
     sids: list[str] | None = None,
+    cwd_filter: str | None = None,
     limit: int = 200,
 ) -> dict[str, dict[str, object]]:
     if not plan.descriptive:
@@ -2383,10 +2387,12 @@ def _semantic_window_matches(
 
     where = ["w.norm > 0"]
     sid_params: list[object] = []
+    scope, scope_params = _folder_sid_clause("w.sid", cwd_filter)
     if sids:
         placeholders = ",".join("?" for _ in sids)
         where.append(f"w.sid IN ({placeholders})")
         sid_params.extend(sids)
+    sid_params.extend(scope_params)
 
     score_expr = "dot / (norm * ?)"
     sql = f"""
@@ -2404,7 +2410,7 @@ def _semantic_window_matches(
             FROM q
             JOIN semantic_postings p ON p.term_id = q.term_id
             JOIN semantic_windows w ON w.rowid = p.window_id
-            WHERE {' AND '.join(where)}
+            WHERE {' AND '.join(where)} {scope}
             GROUP BY w.rowid
         )
         SELECT sid, segment_idx, timestamp, text, overlap_count,
@@ -2804,6 +2810,7 @@ def _dense_window_matches(
     *,
     plan: QueryPlan,
     sids: list[str] | None = None,
+    cwd_filter: str | None = None,
     limit: int = 200,
 ) -> dict[str, dict[str, object]]:
     if not _dense_query_is_eligible(query, plan):
@@ -2837,10 +2844,12 @@ def _dense_window_matches(
     min_score = _dense_min_score()
     where = ["e.model = ?", "e.dimensions = ?", "e.norm > 0"]
     params: list[object] = [model, dimensions]
+    scope, scope_params = _folder_sid_clause("w.sid", cwd_filter)
     if sids:
         placeholders = ",".join("?" for _ in sids)
         where.append(f"w.sid IN ({placeholders})")
         params.extend(sids)
+    params.extend(scope_params)
 
     try:
         rows = conn.execute(
@@ -2849,7 +2858,7 @@ def _dense_window_matches(
             FROM dense_embeddings e
             JOIN semantic_windows w ON w.rowid = e.window_id
             WHERE """
-            + " AND ".join(where),
+            + " AND ".join(where) + scope,
             params,
         ).fetchall()
     except sqlite3.Error:
@@ -2986,6 +2995,7 @@ def _latest_segment_matches(
     query: str,
     *,
     sids: list[str] | None = None,
+    cwd_filter: str | None = None,
     plan: QueryPlan | None = None,
 ) -> dict[str, dict[str, object]]:
     plan = plan or build_query_plan(query)
@@ -3002,10 +3012,12 @@ def _latest_segment_matches(
 
     where = ["segments_fts MATCH ?"]
     params: list[object] = [fts_query]
+    scope, scope_params = _folder_sid_clause("cur.sid", cwd_filter)
     if sids:
         placeholders = ",".join("?" for _ in sids)
         where.append(f"cur.sid IN ({placeholders})")
         params.extend(sids)
+    params.extend(scope_params)
 
     sql = f"""
         SELECT cur.sid,
@@ -3037,7 +3049,7 @@ def _latest_segment_matches(
             ON nxt.sid = cur.sid AND nxt.segment_idx = cur.segment_idx + 1
         LEFT JOIN segments AS nxt2
             ON nxt2.sid = cur.sid AND nxt2.segment_idx = cur.segment_idx + 2
-        WHERE {' AND '.join(where)}
+        WHERE {' AND '.join(where)} {scope}
     """
     try:
         rows = conn.execute(sql, params).fetchall()
@@ -3422,23 +3434,20 @@ def _workspace_anchor_score(row: dict, plan: QueryPlan) -> float:
 
 
 def _current_cwd_score(row: dict, current_cwd: str | None) -> float:
-    """Softly prefer sessions from the folder where browse was launched."""
-    row_cwd = str(row.get("cwd") or "").strip()
+    """Softly prefer the launch folder, its descendants, then its ancestors."""
+    row_cwd = row.get("cwd")
     if not row_cwd or not current_cwd:
         return 0.0
     row_path = os.path.normpath(os.path.expanduser(row_cwd))
-    current_path = os.path.normpath(os.path.expanduser(str(current_cwd)))
+    current_path = os.path.normpath(os.path.expanduser(current_cwd))
     if row_path == current_path:
         return 3.0
-    if row_path.startswith(current_path + os.sep):
+    if row_path.startswith(current_path.rstrip(os.sep) + os.sep):
         return 2.5
-    if current_path.startswith(row_path + os.sep):
-        remainder = current_path[len(row_path) :].strip(os.sep)
-        distance = len([part for part in remainder.split(os.sep) if part])
-        if distance == 1:
-            return 1.5
-        if distance == 2:
-            return 0.75
+    parent_prefix = row_path.rstrip(os.sep) + os.sep
+    if current_path.startswith(parent_prefix):
+        distance = current_path[len(parent_prefix):].count(os.sep) + 1
+        return 1.5 / distance
     return 0.0
 
 
@@ -3672,10 +3681,31 @@ def _contains_url(text: str, url: str) -> bool:
     return False
 
 
+def _folder_predicate(cwd: str) -> tuple[str, tuple[str, str]]:
+    """Match the folder itself or its descendants, respecting case and separators."""
+    base = cwd.rstrip("/")
+    return "(cwd = ? OR instr(cwd, ?) = 1)", (base or "/", base + "/")
+
+
+def _folder_sid_clause(column: str, cwd_filter: str | None) -> tuple[str, tuple]:
+    if not cwd_filter:
+        return "", ()
+    predicate, params = _folder_predicate(cwd_filter)
+    return f" AND {column} IN (SELECT sid FROM sessions WHERE {predicate})", params
+
+
+def _literal_phrase(query: str) -> str:
+    phrase = " ".join(query.split())
+    if phrase.startswith('"') and phrase.endswith('"') and phrase.count('"') == 2:
+        return phrase[1:-1]
+    return phrase
+
+
 def _literal_session_matches(
     conn: sqlite3.Connection,
     query: str,
     allowed_sids: set[str] | None = None,
+    cwd_filter: str | None = None,
 ) -> tuple[str, dict[str, dict]]:
     """Find exact URL or adjacent-word hits before using broader recall.
 
@@ -3685,7 +3715,7 @@ def _literal_session_matches(
     """
     if _CLICKUP_TASK_URL_RE.search(query):
         # Keep the established task-ID matching across ClickUp link forms.
-        rows = _exact_identifier_results(conn, query, -1)
+        rows = _exact_identifier_results(conn, query, -1, cwd_filter=cwd_filter)
         return "url", {
             row["session_id"]: {
                 field: row[field]
@@ -3698,26 +3728,28 @@ def _literal_session_matches(
         }
 
     url = _pasted_url(query)
-    phrase = " ".join(query.split()).lower()
+    phrase = _literal_phrase(query)
     if url:
-        return "url", _literal_url_matches(conn, url, allowed_sids)
+        return "url", _literal_url_matches(conn, url, allowed_sids, cwd_filter)
     if len(phrase.split()) < 2 or '"' in phrase or "*" in phrase:
         return "", {}
 
     match_query = _terms_to_fts_query([phrase])
+    scope, scope_params = _folder_sid_clause("sid", cwd_filter)
     hits = {
         sid: {}
         for (sid,) in conn.execute(
-            "SELECT sid FROM sessions_fts WHERE sessions_fts MATCH ?", (match_query,)
+            f"SELECT sid FROM sessions_fts WHERE sessions_fts MATCH ? {scope}",
+            (match_query, *scope_params),
         )
         if allowed_sids is None or sid in allowed_sids
     }
     # SQLite returns the bare columns from the row with the maximum index.
     # Keep a single matching turn per session, without rendering every snippet.
     for sid, idx, timestamp, rowid in conn.execute(
-        """SELECT sid, MAX(segment_idx), timestamp, rowid
-           FROM segments_fts WHERE segments_fts MATCH ? GROUP BY sid""",
-        (match_query,),
+        f"""SELECT sid, MAX(segment_idx), timestamp, rowid
+           FROM segments_fts WHERE segments_fts MATCH ? {scope} GROUP BY sid""",
+        (match_query, *scope_params),
     ):
         if allowed_sids is None or sid in allowed_sids:
             hits[sid] = {
@@ -3727,16 +3759,17 @@ def _literal_session_matches(
 
 
 def _literal_url_matches(
-    conn: sqlite3.Connection, url: str, allowed_sids: set[str] | None,
+    conn: sqlite3.Connection, url: str, allowed_sids: set[str] | None, cwd_filter: str | None = None,
 ) -> dict[str, dict]:
     # FTS finds candidates quickly. Verify the URL itself because FTS tokens
     # cannot distinguish links that differ only in punctuation.
     match_query = _terms_to_fts_query([url])
+    scope, scope_params = _folder_sid_clause("sid", cwd_filter)
     hits = {}
     for sid, *fields in conn.execute(
-        """SELECT sid, cwd, title, first_msg, user_text, asst_text, boilerplate
-           FROM sessions_fts WHERE sessions_fts MATCH ?""",
-        (match_query,),
+        f"""SELECT sid, cwd, title, first_msg, user_text, asst_text, boilerplate
+           FROM sessions_fts WHERE sessions_fts MATCH ? {scope}""",
+        (match_query, *scope_params),
     ):
         if allowed_sids is not None and sid not in allowed_sids:
             continue
@@ -3745,9 +3778,9 @@ def _literal_url_matches(
                 hits[sid] = {"match_context": _highlight_context(field, (url,))}
                 break
     for sid, idx, timestamp, text in conn.execute(
-        """SELECT sid, segment_idx, timestamp, text
-           FROM segments_fts WHERE segments_fts MATCH ?""",
-        (match_query,),
+        f"""SELECT sid, segment_idx, timestamp, text
+           FROM segments_fts WHERE segments_fts MATCH ? {scope}""",
+        (match_query, *scope_params),
     ):
         if allowed_sids is not None and sid not in allowed_sids:
             continue
@@ -3762,6 +3795,7 @@ def _literal_url_matches(
 
 def _literal_search_results(
     conn: sqlite3.Connection, query: str, kind: str, hits: dict[str, dict], limit: int,
+    current_cwd: str | None = None,
 ) -> list[dict]:
     ids = list(hits)
     rows = []
@@ -3770,6 +3804,7 @@ def _literal_search_results(
         rows.extend(_load_sessions_by_ids(conn, batch))
     rows.sort(
         key=lambda row: (
+            _current_cwd_score(row, current_cwd),
             _timestamp_sort_key(
                 hits[row["session_id"]].get("match_timestamp")
                 or row.get("last_timestamp")
@@ -3780,7 +3815,7 @@ def _literal_search_results(
         reverse=True,
     )
     results = rows[:limit]
-    phrase_query = _terms_to_fts_query([" ".join(query.split())])
+    phrase_query = _terms_to_fts_query([_literal_phrase(query)])
     snippet_length = min(64, max(12, len(query.split())))
     for row in results:
         hit = dict(hits[row["session_id"]])
@@ -3806,8 +3841,59 @@ def _literal_search_results(
     return results
 
 
+def _lexical_candidates(
+    conn: sqlite3.Connection,
+    fts_query: str,
+    limit: int,
+    cwd_filter: str | None,
+    *,
+    weights: tuple[float, ...] | None = None,
+    current_cwd: str | None = None,
+) -> list[tuple]:
+    """Collect strict lexical hits from the session index and newer turns.
+
+    Append-only CodeX indexing writes fresh text to segments_fts. Excluding
+    session-index hits from the second branch keeps one candidate per session.
+    """
+    scope, scope_params = _folder_sid_clause("s.sid", cwd_filter)
+    fields = """s.sid, s.path, s.provider, s.cwd, s.timestamp, s.last_timestamp,
+                s.title, s.first_msg, s.last_msg, s.msg_count, s.mtime"""
+    weights = None if weights is None else (tuple(weights) + (1.0,) * 7)[:7]
+    bm = "0.0" if weights is None else f"bm25(sessions_fts, {','.join('?' for _ in weights)})"
+    candidates_sql = f"""
+        SELECT {fields}, snippet(sessions_fts, -1, '\x01', '\x02', '…', 12) AS context,
+               {bm} AS bm
+        FROM sessions_fts JOIN sessions s ON s.sid = sessions_fts.sid
+        WHERE sessions_fts MATCH ? {scope}
+        UNION ALL
+        SELECT {fields}, '' AS context, 0.0 AS bm
+        FROM sessions s
+        WHERE s.sid IN (
+            SELECT sid FROM segments_fts WHERE segments_fts MATCH ?
+            EXCEPT SELECT sid FROM sessions_fts WHERE sessions_fts MATCH ?
+        ) {scope}
+    """
+    params = (*(weights or ()), fts_query, *scope_params, fts_query, fts_query, *scope_params)
+    order = "COALESCE(last_timestamp, timestamp, '') DESC, mtime DESC"
+    if weights:
+        order = f"bm, {order}"
+    sql = f"WITH hits AS ({candidates_sql}) SELECT * FROM hits ORDER BY {order} LIMIT ?"
+    rows = conn.execute(sql, (*params, limit)).fetchall()
+    if current_cwd and not cwd_filter and len(rows) == limit:
+        # Keep a local candidate pool too: an equally relevant match from
+        # this project may otherwise be excluded before cwd reranking runs.
+        predicate, folder_params = _folder_predicate(current_cwd)
+        local_sql = f"""WITH hits AS ({candidates_sql}) SELECT * FROM hits
+                        WHERE {predicate} ORDER BY (cwd = ?) DESC, {order} LIMIT ?"""
+        local = conn.execute(local_sql, (*params, *folder_params, current_cwd, limit))
+        seen = {row[0] for row in rows}
+        rows.extend(row for row in local if row[0] not in seen)
+    return rows
+
+
 def search(
-    conn: sqlite3.Connection, query: str, limit: int = 200
+    conn: sqlite3.Connection, query: str, limit: int = 200, *,
+    cwd_filter: str | None = None,
 ) -> list[dict]:
     """Run an FTS5 query against the session index.
 
@@ -3817,34 +3903,27 @@ def search(
     is then ordered reverse-chronologically (newest session first).
     """
     if not query.strip():
-        return list_recent(conn, limit)
+        return sessions_for_cwd(conn, cwd_filter, limit) if cwd_filter else list_recent(conn, limit)
 
-    kind, hits = _literal_session_matches(conn, query)
+    kind, hits = _literal_session_matches(conn, query, cwd_filter=cwd_filter)
     if kind:
         return _literal_search_results(conn, query, kind, hits, limit)
 
     plan = build_query_plan(query)
     if plan.low_confidence:
-        return list_recent(conn, limit)
+        return sessions_for_cwd(conn, cwd_filter, limit) if cwd_filter else list_recent(conn, limit)
     strict_plan = plan
     fts_query = normalize_query(query)
     if not fts_query:
-        return list_recent(conn, limit)
+        return sessions_for_cwd(conn, cwd_filter, limit) if cwd_filter else list_recent(conn, limit)
     descriptive = plan.descriptive
 
     # Filter by FTS5 match, but order by recency, not BM25. Users already
     # know what they searched for; what they want is "the newest session
     # that mentions runna," not "the session where runna scored best."
-    sql = """
-        SELECT s.sid, s.path, s.provider, s.cwd, s.timestamp, s.last_timestamp,
-               s.title, s.first_msg, s.last_msg, s.msg_count, s.mtime,
-               snippet(sessions_fts, -1, '\x01', '\x02', '…', 12) AS context
-        FROM sessions_fts
-        JOIN sessions s ON s.sid = sessions_fts.sid
-        WHERE sessions_fts MATCH ?
-        ORDER BY COALESCE(s.last_timestamp, s.timestamp, '') DESC, s.mtime DESC
-        LIMIT ?
-    """
+    def candidates(fts_clause: str) -> list[tuple]:
+        return _lexical_candidates(conn, fts_clause, limit, cwd_filter)
+
     fallback_plan = None
     fallback_matched = False
     prefix_fallback_plan = None
@@ -3856,7 +3935,7 @@ def search(
             prefix_query = _terms_to_fts_query(list(prefix_fallback_plan.fts_terms))
             if prefix_query:
                 try:
-                    rows = conn.execute(sql, (prefix_query, limit)).fetchall()
+                    rows = candidates(prefix_query)
                 except sqlite3.OperationalError:
                     rows = []
                 if rows:
@@ -3865,7 +3944,7 @@ def search(
                     prefix_fallback_matched = True
     if not rows:
         try:
-            rows = conn.execute(sql, (fts_query, limit)).fetchall()
+            rows = candidates(fts_query)
         except sqlite3.OperationalError:
             return []
     if not rows:
@@ -3874,7 +3953,7 @@ def search(
             relaxed_query = _terms_to_fts_query(list(relaxed_plan.fts_terms))
             if relaxed_query:
                 try:
-                    rows = conn.execute(sql, (relaxed_query, limit)).fetchall()
+                    rows = candidates(relaxed_query)
                 except sqlite3.OperationalError:
                     rows = []
                 if rows:
@@ -3886,7 +3965,7 @@ def search(
             fallback_query = _terms_to_fts_query(list(fallback_plan.fts_terms))
             if fallback_query:
                 try:
-                    rows = conn.execute(sql, (fallback_query, limit)).fetchall()
+                    rows = candidates(fallback_query)
                 except sqlite3.OperationalError:
                     rows = []
                 if rows:
@@ -3899,7 +3978,7 @@ def search(
             prefix_query = _terms_to_fts_query(list(prefix_fallback_plan.fts_terms))
             if prefix_query:
                 try:
-                    rows = conn.execute(sql, (prefix_query, limit)).fetchall()
+                    rows = candidates(prefix_query)
                 except sqlite3.OperationalError:
                     rows = []
                 if rows:
@@ -3907,7 +3986,7 @@ def search(
                     descriptive = plan.descriptive
                     prefix_fallback_matched = True
 
-    results = [_row_to_dict(r) for r in rows]
+    results = [_row_to_dict(r[:12]) for r in rows]
     if fallback_matched and results:
         results = _mark_phrase_fallback(results, strict_plan)
     if prefix_fallback_matched and results:
@@ -3917,10 +3996,11 @@ def search(
         conn,
         query,
         sids=existing_ids or None,
+        cwd_filter=cwd_filter,
         plan=plan,
     )
     if not results and descriptive:
-        match_map = _latest_segment_matches(conn, query, plan=plan)
+        match_map = _latest_segment_matches(conn, query, plan=plan, cwd_filter=cwd_filter)
         results = _load_sessions_by_ids(conn, list(match_map)[:limit])
     if not results:
         return []
@@ -4084,8 +4164,9 @@ def work_search_matches(
         seen_queries.add(fts_query)
         try:
             rows = conn.execute(
-                "SELECT sid FROM sessions_fts WHERE sessions_fts MATCH ?",
-                (fts_query,),
+                """SELECT sid FROM sessions_fts WHERE sessions_fts MATCH ?
+                   UNION SELECT sid FROM segments_fts WHERE segments_fts MATCH ?""",
+                (fts_query, fts_query),
             ).fetchall()
         except sqlite3.OperationalError:
             continue
@@ -4139,6 +4220,8 @@ def search_ranked(
     recency_alpha: float = _DEFAULT_RECENCY_ALPHA,
     half_life_days: float = _DEFAULT_HALF_LIFE_DAYS,
     current_cwd: str | None = None,
+    *,
+    cwd_filter: str | None = None,
 ) -> list[dict]:
     """Multi-column BM25 + exponential recency decay reranker.
 
@@ -4151,26 +4234,28 @@ def search_ranked(
     behaves identically to today.
     """
     if not query.strip():
-        return list_recent(conn, limit)
+        return sessions_for_cwd(conn, cwd_filter, limit) if cwd_filter else list_recent(conn, limit)
 
-    kind, hits = _literal_session_matches(conn, query)
+    kind, hits = _literal_session_matches(conn, query, cwd_filter=cwd_filter)
     if kind == "url":
-        return _literal_search_results(conn, query, kind, hits, limit)
+        return _literal_search_results(conn, query, kind, hits, limit, current_cwd)
 
     # Phrase membership is decided before anchor extraction or semantic recall.
     # Run those exact hits through the existing ranker for context and ordering.
     plan = build_query_plan(query)
     if kind == "phrase":
-        exact_results = _literal_search_results(conn, query, kind, hits, max(limit * 5, 200))
+        exact_results = _literal_search_results(
+            conn, query, kind, hits, max(limit * 5, 200), current_cwd
+        )
     else:
-        exact_results = _exact_identifier_results(conn, query, max(limit * 2, 50))
+        exact_results = _exact_identifier_results(conn, query, max(limit * 2, 50), cwd_filter=cwd_filter)
     if plan.low_confidence and not exact_results:
-        return list_recent(conn, limit)
+        return sessions_for_cwd(conn, cwd_filter, limit) if cwd_filter else list_recent(conn, limit)
     plan = _discriminative_query_plan(conn, plan)
     strict_plan = plan
     fts_query = "" if kind or plan.low_confidence else _plan_fts_query(plan)
     if not fts_query and not exact_results:
-        return list_recent(conn, limit)
+        return sessions_for_cwd(conn, cwd_filter, limit) if cwd_filter else list_recent(conn, limit)
     descriptive = plan.descriptive
     terms = list(plan.fts_terms)
 
@@ -4182,17 +4267,12 @@ def search_ranked(
     # risks dropping a relevant doc before BM25 ever sees it.
     candidate_pool = max(limit * 5, 200)
 
-    w = list(weights) + [1.0] * (7 - len(weights))  # tolerate short tuples
-    sql = f"""
-        SELECT s.sid, s.path, s.provider, s.cwd, s.timestamp, s.last_timestamp,
-               s.title, s.first_msg, s.last_msg, s.msg_count, s.mtime,
-               snippet(sessions_fts, -1, '\x01', '\x02', '…', 12) AS context,
-               bm25(sessions_fts, {w[0]}, {w[1]}, {w[2]}, {w[3]}, {w[4]}, {w[5]}, {w[6]}) AS bm
-        FROM sessions_fts
-        JOIN sessions s ON s.sid = sessions_fts.sid
-        WHERE sessions_fts MATCH ?
-        LIMIT ?
-    """
+    def candidates(fts_clause: str) -> list[tuple]:
+        return _lexical_candidates(
+            conn, fts_clause, candidate_pool, cwd_filter, weights=weights,
+            current_cwd=current_cwd,
+        )
+
     fallback_plan = None
     fallback_matched = False
     prefix_fallback_plan = None
@@ -4204,7 +4284,7 @@ def search_ranked(
             prefix_query = _terms_to_fts_query(list(prefix_fallback_plan.fts_terms))
             if prefix_query:
                 try:
-                    rows = conn.execute(sql, (prefix_query, candidate_pool)).fetchall()
+                    rows = candidates(prefix_query)
                 except sqlite3.OperationalError:
                     rows = []
                 if rows:
@@ -4214,7 +4294,7 @@ def search_ranked(
                     prefix_fallback_matched = True
     if fts_query and not rows:
         try:
-            rows = conn.execute(sql, (fts_query, candidate_pool)).fetchall()
+            rows = candidates(fts_query)
         except sqlite3.OperationalError:
             return exact_results[:limit]
     if fts_query and not rows:
@@ -4223,7 +4303,7 @@ def search_ranked(
             relaxed_query = _terms_to_fts_query(list(relaxed_plan.fts_terms))
             if relaxed_query:
                 try:
-                    rows = conn.execute(sql, (relaxed_query, candidate_pool)).fetchall()
+                    rows = candidates(relaxed_query)
                 except sqlite3.OperationalError:
                     rows = []
                 if rows:
@@ -4236,7 +4316,7 @@ def search_ranked(
             fallback_query = _terms_to_fts_query(list(fallback_plan.fts_terms))
             if fallback_query:
                 try:
-                    rows = conn.execute(sql, (fallback_query, candidate_pool)).fetchall()
+                    rows = candidates(fallback_query)
                 except sqlite3.OperationalError:
                     rows = []
                 if rows:
@@ -4250,7 +4330,7 @@ def search_ranked(
             prefix_query = _terms_to_fts_query(list(prefix_fallback_plan.fts_terms))
             if prefix_query:
                 try:
-                    rows = conn.execute(sql, (prefix_query, candidate_pool)).fetchall()
+                    rows = candidates(prefix_query)
                 except sqlite3.OperationalError:
                     rows = []
                 if rows:
@@ -4266,9 +4346,7 @@ def search_ranked(
             retokenize_query = _terms_to_fts_query(list(retokenize_plan.fts_terms))
             if retokenize_query:
                 try:
-                    rows = conn.execute(
-                        sql, (retokenize_query, candidate_pool)
-                    ).fetchall()
+                    rows = candidates(retokenize_query)
                 except sqlite3.OperationalError:
                     rows = []
                 if rows:
@@ -4282,7 +4360,7 @@ def search_ranked(
             suffix_query = _terms_to_fts_query(list(suffix_plan.fts_terms))
             if suffix_query:
                 try:
-                    rows = conn.execute(sql, (suffix_query, candidate_pool)).fetchall()
+                    rows = candidates(suffix_query)
                 except sqlite3.OperationalError:
                     rows = []
                 if rows:
@@ -4322,6 +4400,7 @@ def search_ranked(
         conn,
         query,
         sids=None if descriptive and not kind else list(existing_ids),
+        cwd_filter=cwd_filter,
         plan=plan,
     )
     if descriptive and not kind:
@@ -4330,6 +4409,7 @@ def search_ranked(
             query,
             plan=plan,
             limit=candidate_pool,
+            cwd_filter=cwd_filter,
         )
         for sid, semantic_match in semantic_map.items():
             existing_match = match_map.get(sid)
@@ -4349,6 +4429,7 @@ def search_ranked(
         query,
         plan=plan,
         limit=candidate_pool,
+        cwd_filter=cwd_filter,
     )
     for sid, dense_match in dense_map.items():
         existing_match = match_map.get(sid)
@@ -4385,6 +4466,18 @@ def search_ranked(
         )
     if not results:
         return []
+    if kind == "phrase":
+        # A nearby exchange can contain a stronger cluster of anchors while
+        # omitting words in the pasted sentence. Keep the verified snippet
+        # and navigation target if the exchange does not show the phrase.
+        phrase = _literal_phrase(query).casefold()
+        for row in exact_results:
+            match = match_map.get(row["session_id"])
+            if match and row.get("match_segment_idx") is not None:
+                excerpt = str(match["match_context"]).replace("\x01", "").replace("\x02", "")
+                if phrase not in " ".join(excerpt.split()).casefold():
+                    for field in ("match_context", "match_segment_idx", "match_timestamp"):
+                        match[field] = row.get(field)
     decorated = _decorate_match_metadata(results, match_map)
 
     now = datetime.now(timezone.utc)
@@ -4578,17 +4671,16 @@ def sessions_for_cwd(conn: sqlite3.Connection, cwd: str, limit: int = 100) -> li
     a folder reached via a different alias/symlink spelling than the one
     recorded at index time won't match).
     """
-    base = cwd.rstrip("/")
-    escaped = _escape_like(base)
+    predicate, params = _folder_predicate(cwd)
     rows = conn.execute(
         f"""
         SELECT {_SESSION_COLUMNS}
         FROM sessions
-        WHERE cwd = ? OR cwd LIKE ? ESCAPE '\\'
+        WHERE {predicate}
         ORDER BY COALESCE(last_timestamp, timestamp, '') DESC, mtime DESC
         LIMIT ?
         """,
-        (base, escaped + "/%", limit),
+        (*params, limit),
     ).fetchall()
     return [_row_to_dict(r) for r in rows]
 
