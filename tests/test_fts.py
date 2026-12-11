@@ -3135,3 +3135,16 @@ def test_exact_sentence_keeps_verified_turn_when_keywords_match_elsewhere(db):
     assert sentence in " ".join(excerpt.split())
     assert row["match_timestamp"] == "2026-04-01"
     assert row["match_segment_idx"] == 1
+
+
+def test_recent_turn_only_hit_survives_full_same_folder_candidate_pool(db):
+    for i in range(205):
+        _seed(db, f"indexed-{i}", "orbital observations", cwd="/work/app",
+              timestamp="2026-01-01")
+    _seed(db, "fresh", "Older unrelated opening.", provider="codex", cwd="/work/app",
+          timestamp="2026-12-01", segments=[("user", "orbital observations", "2026-12-01")])
+
+    for scope in (None, "/work/app"):
+        row, = fts.search_ranked(db, "orbital", limit=1, current_cwd="/work/app", cwd_filter=scope)
+        assert row["session_id"] == "fresh"
+        assert "orbital" in row["context"]

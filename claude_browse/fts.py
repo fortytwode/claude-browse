@@ -1994,6 +1994,8 @@ def _has_unclosed_quote(query: str) -> bool:
 
 def _prefix_completion_score(row: dict, plan: QueryPlan) -> float:
     """Prefer real completions for a prefix fallback over exact short tokens."""
+    if not any(term.endswith("*") for term in plan.fts_terms):
+        return 0.0
     haystack = " ".join(
         str(row.get(key) or "")
         for key in ("context", "first_msg", "last_msg", "name")
@@ -3025,20 +3027,14 @@ def _latest_segment_matches(
                cur.segment_idx,
                cur.timestamp,
                cur.text,
-               snippet(segments_fts, 4, '\x01', '\x02', '…', 12) AS context,
                bm25(segments_fts) AS bm,
-               prev2.role,
                prev2.text,
-               prev2.timestamp,
                prev.role,
                prev.text,
-               prev.timestamp,
                nxt.role,
                nxt.text,
                nxt.timestamp,
-               nxt2.role,
-               nxt2.text,
-               nxt2.timestamp
+               nxt2.text
         FROM segments_fts
         JOIN segments AS cur ON cur.rowid = segments_fts.rowid
         LEFT JOIN segments AS prev2
@@ -3181,20 +3177,14 @@ def _latest_segment_matches(
         segment_idx,
         timestamp,
         text,
-        context,
         bm,
-        _prev2_role,
         prev2_text,
-        _prev2_timestamp,
         prev_role,
         prev_text,
-        _prev_timestamp,
         next_role,
         next_text,
         next_timestamp,
-        _next2_role,
         next2_text,
-        _next2_timestamp,
     ) in rows:
         assistant_bonus = 0
         match_timestamp = timestamp
@@ -3233,7 +3223,6 @@ def _latest_segment_matches(
                 {
                     "match_segment_idx": match_segment_idx,
                     "match_timestamp": match_timestamp,
-                    "match_context": _context_from_exchange(combined) or context,
                     "match_term_count": term_count,
                     "match_phrase_score": phrase_score,
                     "match_phrase_continuation_score": phrase_continuation_score,
@@ -3247,6 +3236,7 @@ def _latest_segment_matches(
                     "_match_bm25": -float(bm or 0.0),
                     "_assistant_bonus": assistant_bonus,
                 },
+                window_parts,
             )
         )
 
@@ -3301,9 +3291,11 @@ def _latest_segment_matches(
             ),
             reverse=True,
         )
-    for sid, data in ranked:
+    for sid, data, window_parts in ranked:
         if sid in matches:
             continue
+        # Only the selected exchange for each session needs a rendered snippet.
+        data["match_context"] = _context_from_exchange(" ".join(window_parts))
         matches[sid] = data
     return matches
 
@@ -3855,40 +3847,67 @@ def _lexical_candidates(
     Append-only CodeX indexing writes fresh text to segments_fts. Excluding
     session-index hits from the second branch keeps one candidate per session.
     """
-    scope, scope_params = _folder_sid_clause("s.sid", cwd_filter)
-    fields = """s.sid, s.path, s.provider, s.cwd, s.timestamp, s.last_timestamp,
-                s.title, s.first_msg, s.last_msg, s.msg_count, s.mtime"""
-    weights = None if weights is None else (tuple(weights) + (1.0,) * 7)[:7]
-    bm = "0.0" if weights is None else f"bm25(sessions_fts, {','.join('?' for _ in weights)})"
-    candidates_sql = f"""
-        SELECT {fields}, snippet(sessions_fts, -1, '\x01', '\x02', '…', 12) AS context,
-               {bm} AS bm
-        FROM sessions_fts JOIN sessions s ON s.sid = sessions_fts.sid
-        WHERE sessions_fts MATCH ? {scope}
-        UNION ALL
-        SELECT {fields}, '' AS context, 0.0 AS bm
-        FROM sessions s
-        WHERE s.sid IN (
+    scope, scope_params = "", ()
+    if cwd_filter:
+        predicate, scope_params = _folder_predicate(cwd_filter)
+        scope = f"AND {predicate}"
+
+    recency = "COALESCE(s.last_timestamp, s.timestamp, '') DESC, s.mtime DESC"
+    order = recency
+    bm = "0.0"
+    rank_weights = ()
+    region_params = ()
+    if weights is not None:
+        rank_weights = (tuple(weights) + (1.0,) * 7)[:7]
+        bm = f"bm25(sessions_fts, {','.join('?' for _ in rank_weights)})"
+        region = "0"
+        if current_cwd and not cwd_filter:
+            predicate, folder_params = _folder_predicate(current_cwd)
+            region = f"CASE WHEN cwd = ? THEN 2 WHEN {predicate} THEN 1 ELSE 0 END"
+            region_params = (current_cwd.rstrip("/") or "/", *folder_params)
+        # Interleave the best hits from each index and folder group. A turn-
+        # only hit has no session BM25 score to compare with indexed hits.
+        order = f"""ROW_NUMBER() OVER (
+            PARTITION BY (h.fts_rowid IS NULL), {region}
+            ORDER BY h.bm, {recency}, s.sid
+        ), {recency}"""
+
+    # LIMIT -1 keeps SQLite from flattening indexed into both consumers and
+    # running the same FTS query twice. Skip scanning turns when every eligible
+    # session already has a session-level match.
+    sql = f"""
+        WITH indexed AS (
+            SELECT sid, rowid AS fts_rowid, {bm} AS bm
+            FROM sessions_fts WHERE sessions_fts MATCH ? LIMIT -1
+        ), missing AS (
+            SELECT s.sid FROM sessions s WHERE 1 {scope}
+            EXCEPT SELECT sid FROM indexed
+        ), turn_only AS (
             SELECT sid FROM segments_fts WHERE segments_fts MATCH ?
-            EXCEPT SELECT sid FROM sessions_fts WHERE sessions_fts MATCH ?
-        ) {scope}
+            INTERSECT SELECT sid FROM missing
+            LIMIT CASE WHEN EXISTS (SELECT 1 FROM missing) THEN -1 ELSE 0 END
+        ), hits AS (
+            SELECT * FROM indexed
+            UNION ALL SELECT sid, NULL, NULL FROM turn_only
+        ), shortlist AS (
+            SELECT s.sid, h.fts_rowid, h.bm
+            FROM hits h JOIN sessions s ON s.sid = h.sid
+            WHERE 1 {scope}
+            ORDER BY {order}, s.sid LIMIT ?
+        )
+        SELECT s.sid, s.path, s.provider, s.cwd, s.timestamp, s.last_timestamp,
+               s.title, s.first_msg, s.last_msg, s.msg_count, s.mtime,
+               COALESCE((
+                   SELECT snippet(sessions_fts, -1, '\x01', '\x02', '…', 12)
+                   FROM sessions_fts WHERE rowid = shortlist.fts_rowid AND sessions_fts MATCH ?
+               ), ''), COALESCE(shortlist.bm, 0.0)
+        FROM shortlist JOIN sessions s ON s.sid = shortlist.sid
     """
-    params = (*(weights or ()), fts_query, *scope_params, fts_query, fts_query, *scope_params)
-    order = "COALESCE(last_timestamp, timestamp, '') DESC, mtime DESC"
-    if weights:
-        order = f"bm, {order}"
-    sql = f"WITH hits AS ({candidates_sql}) SELECT * FROM hits ORDER BY {order} LIMIT ?"
-    rows = conn.execute(sql, (*params, limit)).fetchall()
-    if current_cwd and not cwd_filter and len(rows) == limit:
-        # Keep a local candidate pool too: an equally relevant match from
-        # this project may otherwise be excluded before cwd reranking runs.
-        predicate, folder_params = _folder_predicate(current_cwd)
-        local_sql = f"""WITH hits AS ({candidates_sql}) SELECT * FROM hits
-                        WHERE {predicate} ORDER BY (cwd = ?) DESC, {order} LIMIT ?"""
-        local = conn.execute(local_sql, (*params, *folder_params, current_cwd, limit))
-        seen = {row[0] for row in rows}
-        rows.extend(row for row in local if row[0] not in seen)
-    return rows
+    params = (
+        *rank_weights, fts_query, *scope_params, fts_query,
+        *scope_params, *region_params, limit, fts_query,
+    )
+    return conn.execute(sql, params).fetchall()
 
 
 def search(
