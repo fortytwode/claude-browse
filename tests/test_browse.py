@@ -609,7 +609,20 @@ def test_default_target_provider_supports_dynamic_plugin_shims(monkeypatch):
     assert browse._default_target_provider("/tmp/mystery-browse") == "mystery"
 
 
-def test_native_resume_forks_with_codex_inline_mode_on_mobile_ssh(monkeypatch):
+@pytest.fixture
+def without_codex_daemon_endpoint(monkeypatch):
+    """Keep the live Codex socket out of unrelated CLI composition tests."""
+    islink = browse.os.path.islink
+
+    def islink_without_daemon(path):
+        if browse.os.path.basename(path) == "app-server-control.sock":
+            return False
+        return islink(path)
+
+    monkeypatch.setattr(browse.os.path, "islink", islink_without_daemon)
+
+
+def test_native_resume_forks_with_codex_inline_mode_on_mobile_ssh(monkeypatch, without_codex_daemon_endpoint):
     class Tty:
         def isatty(self) -> bool:
             return True
@@ -655,7 +668,7 @@ def test_native_resume_forks_with_codex_inline_mode_on_mobile_ssh(monkeypatch):
     ]
 
 
-def test_native_resume_keeps_codex_native_when_mobile_disabled(monkeypatch):
+def test_native_resume_keeps_codex_native_when_mobile_disabled(monkeypatch, without_codex_daemon_endpoint):
     captured: dict[str, object] = {}
 
     monkeypatch.setenv("SSH_CONNECTION", "1 2 3 4")
@@ -717,7 +730,7 @@ def test_codex_inline_mode_requires_mobile_ssh_tty_and_no_disable_flags(
     assert browse._use_codex_inline_mode("claude") is False
 
 
-def test_board_title_override_and_codex_inline_option_compose(monkeypatch):
+def test_board_title_override_and_codex_inline_option_compose(monkeypatch, without_codex_daemon_endpoint):
     class Tty:
         def isatty(self):
             return True
@@ -1578,7 +1591,7 @@ def test_continue_in_provider_from_claude_execs_cursor_with_inline_context(
     assert "Continue the imported Claude session context below." in captured["cmd"][2]
 
 
-def test_continue_in_provider_to_codex_uses_native_inline_handoff_with_add_dir(monkeypatch):
+def test_continue_in_provider_to_codex_uses_native_inline_handoff_with_add_dir(monkeypatch, without_codex_daemon_endpoint):
     class Tty:
         def isatty(self) -> bool:
             return True
