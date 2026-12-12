@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **Folder-scoped search finds more matching threads.** Phrase fallback stays
+  within the selected folder and its subfolders, and matches in recent
+  transcript turns can surface in large result sets.
+- **Damaged transcript records no longer hide later valid turns.** Claude
+  and Codex indexing skips malformed JSONL records and continues reading.
 - **Linked Git worktrees cannot overwrite installed launcher links.** Run
   `./install.sh` from a permanent clone or an extracted release so the launchers
   still work after a temporary worktree is removed.

@@ -18,6 +18,7 @@ from .common import (
     flatten_text,
     is_noise_text,
     is_substantive_text,
+    parse_jsonl_record,
     split_boilerplate,
 )
 
@@ -92,15 +93,14 @@ def _load_session_turns(
 
     turns: list[tuple[str, str]] = []
     try:
-        with open(session_path) as f:
+        with open(session_path, "rb") as f:
             for line in f:
-                try:
-                    data = json.loads(line.strip())
-                except json.JSONDecodeError:
-                    continue
+                data = parse_jsonl_record(line)
 
                 item_type = data.get("type")
                 payload = data.get("payload", {})
+                if not isinstance(payload, dict):
+                    continue
 
                 if item_type == "event_msg":
                     event_type = payload.get("type")
@@ -206,11 +206,10 @@ def load_session_turns_chunk(
                         next_offset = start
                     break
                 next_offset = handle.tell()
-                try:
-                    data = json.loads(raw)
-                except (TypeError, UnicodeDecodeError, json.JSONDecodeError):
+                data = parse_jsonl_record(raw)
+                payload = data.get("payload", {})
+                if not isinstance(payload, dict):
                     continue
-                payload = data.get("payload") or {}
                 if data.get("type") == "event_msg":
                     kind = payload.get("type")
                     if kind == "user_message":
@@ -318,12 +317,9 @@ def _load_session_metadata(session_path: str) -> dict[str, object]:
     }
     identity_found = False
     try:
-        with open(session_path) as f:
+        with open(session_path, "rb") as f:
             for line in f:
-                try:
-                    data = json.loads(line.strip())
-                except json.JSONDecodeError:
-                    continue
+                data = parse_jsonl_record(line)
 
                 timestamp = data.get("timestamp")
                 if timestamp:
@@ -335,6 +331,8 @@ def _load_session_metadata(session_path: str) -> dict[str, object]:
                     continue
 
                 payload = data.get("payload", {})
+                if not isinstance(payload, dict):
+                    continue
                 if payload.get("timestamp") and not metadata.get("timestamp"):
                     metadata["timestamp"] = payload.get("timestamp")
                 identity_found = _apply_session_identity(
@@ -363,22 +361,23 @@ def _metadata_from_lines(
 ) -> bool:
     """Populate cheap session identity fields from complete JSONL lines."""
     for raw_line in lines:
-        try:
-            data = json.loads(raw_line)
-        except (TypeError, UnicodeDecodeError, json.JSONDecodeError):
-            continue
+        data = parse_jsonl_record(raw_line)
         timestamp = data.get("timestamp")
         if timestamp:
             if not metadata.get("timestamp"):
                 metadata["timestamp"] = str(timestamp)
             metadata["last_timestamp"] = str(timestamp)
         if data.get("type") == "session_meta":
-            payload = data.get("payload") or {}
+            payload = data.get("payload", {})
+            if not isinstance(payload, dict):
+                continue
             identity_found = _apply_session_identity(
                 metadata, payload, identity_found
             )
         if not metadata.get("first_msg") and data.get("type") == "event_msg":
-            payload = data.get("payload") or {}
+            payload = data.get("payload", {})
+            if not isinstance(payload, dict):
+                continue
             if payload.get("type") == "user_message":
                 text = _searchable_body(str(payload.get("message") or ""))
                 if text:
@@ -508,12 +507,9 @@ def load_history() -> dict[str, list[dict[str, object]]]:
 
     entries: dict[str, list[dict[str, object]]] = {}
     try:
-        with open(CODEX_HISTORY_PATH) as f:
+        with open(CODEX_HISTORY_PATH, "rb") as f:
             for line in f:
-                try:
-                    data = json.loads(line.strip())
-                except json.JSONDecodeError:
-                    continue
+                data = parse_jsonl_record(line)
 
                 sid = data.get("session_id")
                 text = data.get("text")

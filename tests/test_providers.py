@@ -1310,3 +1310,34 @@ def test_codex_gate_reparses_when_session_file_advances(monkeypatch, tmp_path):
     assert len(records) == 1
     assert records[0].get("unchanged") is None, "session mtime advance must re-parse"
     assert float(records[0]["mtime"]) > float(baseline[0]["mtime"])
+
+
+def test_malformed_records_do_not_hide_valid_claude_turns(tmp_path, monkeypatch):
+    projects = tmp_path / "projects"
+    folder = projects / "-work"
+    folder.mkdir(parents=True)
+    path = folder / "sid.jsonl"
+    event = {"sessionId": "sid", "cwd": "/work", "timestamp": "2026-02-01",
+             "message": {"role": "user", "content": "Review the orbital launch."}}
+    path.write_bytes(b'null\n{"message":false}\n\xff\n' + json.dumps(event).encode() + b'\n[]\n')
+    monkeypatch.setattr(claude_provider, "SESSIONS_DIR", str(projects))
+    monkeypatch.setattr(claude_provider, "HISTORY_PATH", str(tmp_path / "missing"))
+    record, = claude_provider.list_index_records()
+    assert record["first_msg"] == "Review the orbital launch."
+    assert record["fields"]["first_msg"] == "review the orbital launch."
+    assert claude_provider.get_live_activity(str(path))[0] == "2026-02-01"
+    assert claude_provider.transcript_turns(str(path), "sid") == [("user", record["first_msg"])]
+
+
+def test_malformed_records_do_not_interrupt_codex_indexing(tmp_path):
+    path = tmp_path / "session.jsonl"
+    path.write_bytes(
+        b'null\n{"type":"session_meta","payload":false}\n'
+        b'{"type":"session_meta","payload":{"id":"sid","cwd":"/work"}}\n'
+        b'\xff\n{"type":"event_msg","payload":"unknown"}\n'
+        b'{"type":"event_msg","payload":{"type":"user_message","message":"Review the orbital launch."}}\n'
+    )
+    assert codex_provider.read_session_metadata(str(path))["cwd"] == "/work"
+    turns = [("user", "Review the orbital launch.")]
+    assert codex_provider._load_session_turns(str(path)) == turns
+    assert codex_provider.load_session_turns_since(str(path)) == (turns, path.stat().st_size, False)

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import glob
-import json
 import os
 
 from .base import ProviderSpec
@@ -13,6 +12,7 @@ from .common import (
     flatten_text,
     is_noise_text,
     is_substantive_text,
+    parse_jsonl_record,
     split_boilerplate,
 )
 
@@ -40,10 +40,7 @@ def get_live_activity(jsonl_path: str) -> tuple[str | None, float | None]:
         return None, None
 
     for raw_line in reversed(chunk.splitlines()):
-        try:
-            data = json.loads(raw_line)
-        except (TypeError, json.JSONDecodeError):
-            continue
+        data = parse_jsonl_record(raw_line)
         timestamp = data.get("timestamp")
         if timestamp:
             return str(timestamp), mtime
@@ -67,14 +64,13 @@ def get_session_info(jsonl_path: str) -> dict | None:
     msg_count = 0
 
     try:
-        with open(jsonl_path) as f:
+        with open(jsonl_path, "rb") as f:
             for line in f:
-                try:
-                    data = json.loads(line.strip())
-                except json.JSONDecodeError:
-                    continue
+                data = parse_jsonl_record(line)
 
                 msg = data.get("message", data)
+                if not isinstance(msg, dict):
+                    continue
                 msg_type = data.get("type", "")
 
                 if msg_type == "custom-title":
@@ -137,12 +133,9 @@ def extract_fielded_corpus(jsonl_path: str) -> dict[str, str]:
     boilerplate_parts: list[str] = []
 
     try:
-        with open(jsonl_path) as f:
+        with open(jsonl_path, "rb") as f:
             for line in f:
-                try:
-                    data = json.loads(line.strip())
-                except json.JSONDecodeError:
-                    continue
+                data = parse_jsonl_record(line)
 
                 if not cwd and data.get("cwd"):
                     cwd = data["cwd"]
@@ -156,6 +149,8 @@ def extract_fielded_corpus(jsonl_path: str) -> dict[str, str]:
                     title_legacy = data.get("sessionName") or title_legacy
 
                 msg = data.get("message", data)
+                if not isinstance(msg, dict):
+                    continue
                 role = msg.get("role")
                 if role not in ("user", "assistant"):
                     continue
@@ -218,12 +213,9 @@ def _list_history_session_files() -> list[str]:
         return files
 
     try:
-        with open(HISTORY_PATH) as f:
+        with open(HISTORY_PATH, "rb") as f:
             for line in f:
-                try:
-                    data = json.loads(line.strip())
-                except json.JSONDecodeError:
-                    continue
+                data = parse_jsonl_record(line)
                 session_id = data.get("sessionId")
                 project = data.get("project")
                 if not session_id or not project:
@@ -277,13 +269,12 @@ def preview_messages(path: str, session_id: str) -> list[tuple[int, str]]:
     msg_num = 0
 
     try:
-        with open(path) as f:
+        with open(path, "rb") as f:
             for line in f:
-                try:
-                    data = json.loads(line.strip())
-                except json.JSONDecodeError:
-                    continue
+                data = parse_jsonl_record(line)
                 msg = data.get("message", data)
+                if not isinstance(msg, dict):
+                    continue
                 if msg.get("role") != "user":
                     continue
                 msg_num += 1
@@ -307,13 +298,12 @@ def transcript_turns(
     excerpt: list[tuple[str, str]] = []
 
     try:
-        with open(path) as f:
+        with open(path, "rb") as f:
             for line in f:
-                try:
-                    data = json.loads(line.strip())
-                except json.JSONDecodeError:
-                    continue
+                data = parse_jsonl_record(line)
                 msg = data.get("message", data)
+                if not isinstance(msg, dict):
+                    continue
                 role = msg.get("role")
                 if role not in ("user", "assistant"):
                     continue

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import getpass
+import json
 import os
 import re
 from datetime import datetime, timezone
@@ -38,6 +39,15 @@ _CONFIRMATION_WORDS = frozenset({
 })
 
 
+def parse_jsonl_record(line: str | bytes) -> dict:
+    """Read one JSONL object, ignoring malformed or unrelated record shapes."""
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
 def extract_text(content) -> str:
     """Pull plain text from a message content field, regardless of shape."""
     if isinstance(content, str):
@@ -45,7 +55,7 @@ def extract_text(content) -> str:
     if isinstance(content, list):
         parts: list[str] = []
         for part in content:
-            if isinstance(part, dict) and part.get("text"):
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
                 if part.get("type") in (None, "text"):
                     parts.append(part["text"])
         return " ".join(parts)

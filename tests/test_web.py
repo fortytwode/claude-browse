@@ -1387,3 +1387,41 @@ def test_board_and_history_share_literal_search_across_continuations(web_server)
         assert next(
             row["session_id"] for row in board["tasks"] if row["task_id"] == previous["task_id"]
         ) == "literal-current"
+
+
+def test_scoped_search_in_web_and_picker_uses_local_phrase_fallback(web_server, tmp_path):
+    import subprocess
+    import sys
+
+    from claude_browse import browse
+
+    base, server = web_server
+    conn = fts.open_db()
+    _seed(conn, "outside", cwd="/w/home-old", first_msg="outside fixture")
+    conn.execute("UPDATE sessions_fts SET user_text='orbital launch' WHERE sid='outside'")
+    conn.execute("UPDATE sessions_fts SET user_text='orbital project launch' WHERE sid='home-sub'")
+    conn.commit()
+    conn.close()
+
+    server.session_limit = 1
+    query_path = "/api/sessions?q=orbital+launch"
+    assert [r["session_id"] for r in _get_json(base + query_path)[1]["sessions"]] == ["outside"]
+    for path in (query_path + "&here=1", query_path):
+        if path == query_path:
+            server.cwd_filter = "/w/home"
+        rows = _get_json(base + path)[1]["sessions"]
+        assert [r["session_id"] for r in rows] == ["home-sub"]
+
+    script = tmp_path / "picker_search.py"
+    browse._write_search_script(
+        str(script), fts.DB_PATH, str(Path(browse.__file__).resolve().parents[1]),
+        "/w/home", "/w/home", 1,
+    )
+    for ranker in ("v1", "current"):
+        output = subprocess.check_output(
+            [sys.executable, str(script)], text=True,
+            env={**os.environ, "HOME": str(tmp_path), "CLAUDE_BROWSE_LOG": "0",
+                 "FZF_QUERY": "orbital launch", "CLAUDE_BROWSE_RANKER": ranker},
+        )
+        assert "home-sub" in output
+        assert "outside" not in output

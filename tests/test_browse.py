@@ -416,7 +416,7 @@ def test_write_search_script_here_mode_uses_sessions_for_cwd(tmp_path):
     text = script_path.read_text()
     assert "CWD_FILTER = '/w/app'" in text
     assert "fts.sessions_for_cwd(conn, CWD_FILTER" in text
-    assert 'startswith(_base + "/")' in text
+    assert "cwd_filter=CWD_FILTER" in text
     # The rendered script must be valid Python -- a template typo would
     # otherwise only surface as a silently broken picker at runtime.
     compile(text, str(script_path), "exec")

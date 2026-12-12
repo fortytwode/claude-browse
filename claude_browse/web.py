@@ -431,26 +431,10 @@ class _Handler(BaseHTTPRequestHandler):
         conn = fts.open_db(read_only=True)
         try:
             if query:
-                if here_only:
-                    # Folder-scoping is a post-filter over the ranked slice, so
-                    # pull a much deeper candidate pool first -- otherwise a
-                    # folder session ranked below the global cut vanishes from
-                    # "this folder only" search (the same aged-out-of-slice
-                    # class the empty-query path was fixed for). The residual
-                    # cap only bites when >5x limit sessions outrank every
-                    # folder match.
-                    pool = fts.search_ranked(
-                        conn, query, limit=limit * 5, current_cwd=cwd
-                    )
-                    base = cwd.rstrip("/")
-                    rows = [
-                        r
-                        for r in pool
-                        if (r.get("cwd") or "") == base
-                        or (r.get("cwd") or "").startswith(base + "/")
-                    ][:limit]
-                else:
-                    rows = fts.search_ranked(conn, query, limit=limit, current_cwd=cwd)
+                rows = fts.search_ranked(
+                    conn, query, limit=limit, current_cwd=cwd,
+                    cwd_filter=cwd if here_only else None,
+                )
             elif here_only:
                 rows = fts.sessions_for_cwd(conn, cwd, limit=limit)
             else:
