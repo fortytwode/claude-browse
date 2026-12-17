@@ -1,0 +1,17 @@
+autonomous_profile: "hands-off"
+autonomous_motions: ["main-red", "bugs", "backlog", "stack"]
+autonomous_landing: "pull-request"
+autonomous_ci: "if-running"
+autonomous_trusted_authors: ["fortytwode"]
+autonomous_open_pr_cap: 5
+autonomous_checks:
+  - run: mkdir -p .afg-home .afg-home/config .afg-home/cache && export HOME="$PWD/.afg-home" XDG_CONFIG_HOME="$PWD/.afg-home/config" XDG_CACHE_HOME="$PWD/.afg-home/cache" && python3.12 -m venv .afg-venv && .afg-venv/bin/python -m pip install -e '.[dev,board-sync,board-relay]' && .afg-venv/bin/python -m ruff check claude_browse tests && .afg-venv/bin/python -m pytest -v -rs && .afg-venv/bin/claude-browse --help && .afg-venv/bin/codex-browse --help && .afg-venv/bin/gemini-browse --help && .afg-venv/bin/copilot-browse --help && .afg-venv/bin/cursor-browse --help && ./claude-browse --help && ./codex-browse --help && ./gemini-browse --help && ./copilot-browse --help && ./cursor-browse --help && bash -n install.sh
+autonomous_overrides:
+  - motion: main-red
+    max: report
+  - motion: bugs
+    max: report
+  - motion: backlog
+    max: report
+  - motion: stack
+    max: report
