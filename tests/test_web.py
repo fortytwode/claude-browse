@@ -1425,3 +1425,27 @@ def test_scoped_search_in_web_and_picker_uses_local_phrase_fallback(web_server, 
         )
         assert "home-sub" in output
         assert "outside" not in output
+
+
+def test_tracker_requires_desktop_server_token_and_known_task(web_server):
+    from unittest.mock import Mock
+
+    base, server = web_server
+    thread = _board_thread("tracker-thread")
+    path = base + "/api/tracker/save"
+    body = {"task_id": thread["task_id"], "action": "select"}
+    with pytest.raises(urllib.error.HTTPError) as error:
+        _mutate_json(path, "POST", body)
+    assert error.value.code == 404
+    server.tracker = Mock()
+    server.tracker.annotate.return_value = {"projects": []}
+    server.tracker.save.return_value = {"pending": False}
+    assert "tracker" not in _get_json(base + "/api/board")[1]
+    assert _get_json(base + "/api/board?desktop=1")[1]["tracker"] == {"projects": []}
+    for url in (path, base + "/api/tracker/items"):
+        with pytest.raises(urllib.error.HTTPError) as error:
+            _mutate_json(url, "POST", body, token="wrong")
+        assert error.value.code == 403
+    server.tracker.save.assert_not_called()
+    assert _mutate_json(path, "POST", body)[1] == {"pending": False}
+    assert server.tracker.save.call_args.args[0]["session_id"] == "tracker-thread"

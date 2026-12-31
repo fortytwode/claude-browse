@@ -169,6 +169,10 @@
             <details id="filter-popover" class="popover">
               <summary id="filter-summary">No filters</summary>
               <div class="popover-panel">
+                <label id="tracker-filter-label" hidden>Project<select id="filter-tracker">
+                  <option value="any">All projects</option>
+                </select></label>
+                <label id="tracker-history-label" hidden>Include previous projects<input type="checkbox" id="tracker-history"></label>
                 <label
                   >Stars<select id="filter-starred">
                     <option value="any">All threads</option>
@@ -387,6 +391,7 @@
       aria-live="assertive"
       aria-atomic="true"
     ></div>
+    <script src="/tracker_ui.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

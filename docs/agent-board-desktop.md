@@ -1,7 +1,7 @@
 # Agent Board desktop
 
 A compact macOS menu-bar app for the existing local Agent Board. It shows a
-scrollable thread list with repo names, status, search, filters, and Claude and
+scrollable thread list with projects, status, search, filters, and Claude and
 CodeX actions. Open terminals, All threads, and Today default to latest activity.
 
 Each identified thread shows its last conversation activity, a star, and a snooze
@@ -15,6 +15,26 @@ launch a terminal. Due reminders appear above starred threads until dismissed
 or snoozed again. Preferences survive app restarts; reminders refresh with the
 board while it is running and appear on reopening if their time has passed.
 Completed and archived tasks do not resurface as reminders.
+
+## Project Tracker
+
+When the local Project Tracker CLI is installed at
+`~/repos/project-tracker/.venv/bin/project-tracker`, the desktop companion
+reads the signed-in workspace and local conversation links in the background.
+The regular web viewer and relay do not enable this integration.
+
+Click a project name to switch between linked projects or **Link project**
+to choose a work item. Repo matches are suggestions. Creating a project or
+item shares the entered name and work title with Project Tracker. The conversation
+link stays private. Creation and linking are separate operations, so check for
+existing work before retrying an interrupted save.
+
+A selection applies to this conversation on this Mac until another selection
+or a later accepted checkpoint on linked work. A single project appears
+automatically. With multiple projects and no clear choice, use **Choose project**.
+Hover for the repository or search by its name. **Filters → Project** includes
+**Unlinked**. **Include previous projects** expands search and filtering to
+earlier links. When Tracker is unavailable, rows fall back to repository names.
 
 ## Install and run
 

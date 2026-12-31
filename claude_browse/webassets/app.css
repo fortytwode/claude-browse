@@ -1646,3 +1646,63 @@ dialog::backdrop {
 
 .board-sync { margin: 6px 0; font-size: 11px; color: var(--muted); }
 .desktop-compact .board-sync { margin: 5px 10px 0; font-size: 10px; }
+
+/* The tracker follows the conversation, even when several rows share a repo. */
+.desktop-compact .desktop-thread.has-tracker {
+  grid-template-areas: "name actions" "project actions" "meta actions";
+}
+.desktop-tracker { grid-area: project; display: flex; align-items: center; min-width: 0; gap: 6px; }
+.desktop-tracker .desktop-thread-repo, .desktop-tracker .desktop-thread-folder { min-width: 0; }
+.desktop-project-picker {
+  display: inline-flex; align-items: center; gap: 5px; flex: none; max-width: 100%;
+  min-height: 20px; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: #c6b3d0; font-size: 11px;
+}
+.desktop-project-picker span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.desktop-project-picker.is-linked { color: #dea6f1; font-weight: 600; font-size: 12px; }
+.desktop-project-picker.is-linked::before {
+  content: ""; flex: none; width: 13px; height: 13px; background: currentColor;
+  clip-path: polygon(0 12%, 40% 12%, 55% 28%, 100% 28%, 100% 90%, 0 90%, 0 12%, 9% 21%, 9% 81%, 91% 81%, 91% 37%, 51% 37%, 36% 21%, 9% 21%);
+}
+.desktop-project-picker:not(:disabled)::after {
+  content: ""; width: 5px; height: 5px; flex: none; margin: -3px 3px 0 0;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+.desktop-project-picker:hover:not(:disabled) { color: var(--ink); }
+.tracker-dialog {
+  width: min(370px, calc(100vw - 24px)); padding: 16px; background: #271f2f;
+  color: var(--ink); border-color: #60516c; font-size: 13px; overflow-wrap: anywhere;
+}
+.tracker-dialog::backdrop { background: #08050ebd; }
+.tracker-header { display: flex; justify-content: space-between; align-items: center; }
+.tracker-header h2 { font-size: 16px; margin: 0; }
+.tracker-dialog p { margin: 5px 0; }
+.tracker-dialog .tracker-location, .tracker-dialog small, .tracker-hint {
+  display: block; color: #c2b4cd; font-size: 11px; line-height: 1.4; font-weight: 400;
+}
+.tracker-dialog fieldset { display: grid; min-width: 0; padding: 0; border: 0; gap: 8px; margin: 12px 0 0; }
+.tracker-dialog input, .tracker-dialog select {
+  width: 100%; min-width: 0; padding: 8px; border: 1px solid #675572; border-radius: 6px;
+  color: var(--ink); background: var(--bg); font-size: 13px;
+}
+.tracker-dialog label { font-size: 12px; }
+.tracker-dialog label :is(input,select) { display: block; margin-top: 4px; }
+.tracker-dialog button {
+  border: 0; border-radius: 6px; padding: 7px; text-align: left;
+  color: var(--ink); background: transparent; overflow-wrap: anywhere;
+}
+.tracker-dialog button:hover:not(:disabled) { background: #42304f; }
+.tracker-dialog .tracker-close { font-size: 20px; padding: 0 6px; }
+.tracker-dialog .tracker-new, .tracker-dialog .tracker-back { color: #dea6f1; font-weight: 600; }
+.tracker-dialog .tracker-confirm, .tracker-dialog .tracker-confirm:hover:not(:disabled) {
+  text-align: center; font-weight: 600; background: var(--purple); color: var(--bg);
+}
+.tracker-list { max-height: 42vh; overflow-y: auto; padding: 4px; }
+.tracker-list button { width: 100%; display: block; }
+.tracker-list h3 { font-size: 11px; color: #c2b4cd; margin: 10px 7px 3px; }
+.tracker-list h3:first-child { margin-top: 0; }
+.tracker-list [aria-current="true"] { background: #45314f; font-weight: 600; }
+.tracker-notice:not(:empty) { margin-top: 8px; font-size: 12px; }
+@media (max-width: 440px) {
+  .desktop-tracker .desktop-thread-folder { display: none; }
+}

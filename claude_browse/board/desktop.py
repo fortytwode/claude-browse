@@ -8,6 +8,9 @@ from urllib.parse import urlparse
 
 from claude_browse.web import run_server
 
+from .tracker import Tracker
+from .tracker_client import TrackerClient
+
 
 def main():
     parent = os.getppid()
@@ -29,8 +32,14 @@ def main():
         os._exit(0)
 
     threading.Thread(target=watch_parent, daemon=True).start()
+
+    client = TrackerClient()
+    tracker = Tracker(client, port_file.with_name("current-projects.json")) if client.cli.is_file() else None
+    if tracker:
+        tracker.refresh_if_due()
     run_server(
         str(Path.home()),
+        tracker=tracker,
         port=port,
         open_browser=False,
         on_ready=ready,
