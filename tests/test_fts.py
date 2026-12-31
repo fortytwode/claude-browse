@@ -3148,3 +3148,17 @@ def test_recent_turn_only_hit_survives_full_same_folder_candidate_pool(db):
         row, = fts.search_ranked(db, "orbital", limit=1, current_cwd="/work/app", cwd_filter=scope)
         assert row["session_id"] == "fresh"
         assert "orbital" in row["context"]
+
+
+@pytest.mark.parametrize("second", [
+    {"index": 0, "embedding": [0, 1]}, {"index": 2, "embedding": [0, 1]},
+    {"index": 1, "embedding": [0]}, {"index": 1, "embedding": ["NaN", 1]},
+])
+def test_embedding_batch_rejects_misaligned_or_invalid_results(monkeypatch, second):
+    import io
+    import json
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    response = {"data": [{"index": 0, "embedding": [1, 0]}, second]}
+    monkeypatch.setattr(fts.urllib.request, "urlopen", lambda *_a, **_kw: io.BytesIO(json.dumps(response).encode()))
+    assert fts._request_openai_embeddings(["first", "second"], model="test", dimensions=2) == []

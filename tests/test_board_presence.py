@@ -769,3 +769,24 @@ def test_verified_process_tty_fails_closed_on_native_failure(monkeypatch, failur
     tty, reason = presence.verified_process_tty(42, "codex", "Fri Sep  5 01:02:03 2026")
     assert tty is None
     assert reason
+
+
+@pytest.mark.parametrize("second_pid_live", [False, True])
+def test_claude_focus_counts_live_processes_not_stale_files_or_distinct_ttys(
+    tmp_path, monkeypatch, second_pid_live
+):
+    for pid in (41, 42):
+        (tmp_path / f"{pid}.json").write_text(json.dumps({"pid": pid, "sessionId": "resumed"}))
+    monkeypatch.setattr(presence, "_claude_sessions_root", lambda: tmp_path)
+
+    def run(args, timeout):
+        if args[2] == "41" and not second_pid_live:
+            return _result(1)
+        return _completed(f"{args[2]} ttys004 claude Fri Sep  5 01:02:03 2026\n")
+
+    monkeypatch.setattr(presence, "_run", run)
+    tty, reason = presence.verified_terminal_tty("resumed", "claude")
+    if second_pid_live:
+        assert tty is None and "uniquely" in reason
+    else:
+        assert (tty, reason) == ("ttys004", "")

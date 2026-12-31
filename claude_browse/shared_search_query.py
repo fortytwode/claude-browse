@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from functools import lru_cache
 from typing import Any, Callable
@@ -75,7 +76,9 @@ def search(
             continue
         try:
             distance = float(row["vector_distance"])
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(distance):
             continue
         candidate = {
             "host": host,

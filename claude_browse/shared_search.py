@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import socket
 import sqlite3
@@ -78,10 +79,12 @@ def _payload_hash(payload: dict[str, Any]) -> str:
 def _ensure_checkpoint_table(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
-        CREATE TABLE IF NOT EXISTS shared_search_publications (
-            doc_id TEXT PRIMARY KEY,
+        CREATE TABLE IF NOT EXISTS shared_search_receipts (
+            destination TEXT NOT NULL,
+            doc_id TEXT NOT NULL,
             payload_hash TEXT NOT NULL,
-            published_at REAL NOT NULL
+            published_at REAL NOT NULL,
+            PRIMARY KEY (destination, doc_id)
         )
         """
     )
@@ -129,10 +132,19 @@ def publish(
         """,
         (model, dimensions),
     )
+    destination = json.dumps([PROJECT, DATABASE, COLLECTION, host])
     previous = {
         row[0]: row[1]
-        for row in conn.execute("SELECT doc_id, payload_hash FROM shared_search_publications")
+        for row in conn.execute(
+            "SELECT doc_id, payload_hash FROM shared_search_receipts WHERE destination = ?", (destination,)
+        )
     }
+    # Older checkpoints contain no destination. Only reuse an exact match for
+    # a live window on the original target. Never delete from an unscoped receipt.
+    legacy = {}
+    if ((PROJECT, DATABASE, COLLECTION) == ("team-projects-480520", "creative-dashboard", "shared_search_windows")
+            and conn.execute("SELECT 1 FROM sqlite_master WHERE name='shared_search_publications'").fetchone()):
+        legacy = dict(conn.execute("SELECT doc_id, payload_hash FROM shared_search_publications"))
     collection = client.collection(COLLECTION)
     seen: set[str] = set()
     scanned = published = deleted = batches = pending_bytes = 0
@@ -159,16 +171,17 @@ def publish(
         for action, doc_id, _payload, digest in pending:
             if action == "set":
                 conn.execute(
-                    """INSERT INTO shared_search_publications(doc_id, payload_hash, published_at)
-                       VALUES (?, ?, ?)
-                       ON CONFLICT(doc_id) DO UPDATE SET
+                    """INSERT INTO shared_search_receipts(destination, doc_id, payload_hash, published_at)
+                       VALUES (?, ?, ?, ?)
+                       ON CONFLICT(destination, doc_id) DO UPDATE SET
                          payload_hash = excluded.payload_hash,
                          published_at = excluded.published_at""",
-                    (doc_id, digest, now),
+                    (destination, doc_id, digest, now),
                 )
                 published += 1
             else:
-                conn.execute("DELETE FROM shared_search_publications WHERE doc_id = ?", (doc_id,))
+                conn.execute("DELETE FROM shared_search_receipts WHERE destination = ? AND doc_id = ?",
+                             (destination, doc_id))
                 deleted += 1
         conn.commit()
         batches += 1
@@ -194,11 +207,15 @@ def publish(
             session_timestamp,
             last_timestamp,
         ) = row
-        if len(vector_blob) != dimensions * 4:
-            continue
         # semantic_windows.rowid is recreated on reindex; window_idx is stable
         # for the same session content and prevents needless delete/recreate.
         doc_id = _document_id(host, str(sid), int(window_idx))
+        seen.add(doc_id)
+        if len(vector_blob) != dimensions * 4:
+            continue
+        vector = _vector_from_blob(bytes(vector_blob))
+        if not all(math.isfinite(value) for value in vector):
+            continue
         payload = {
             "host": host,
             "session_id": str(sid),
@@ -215,11 +232,13 @@ def publish(
             "content_hash": str(content_hash),
             "indexed_at": float(indexed_at),
             "text_snippet": _snippet(str(text)),
-            "embedding": _vector_from_blob(bytes(vector_blob)),
+            "embedding": vector,
         }
-        seen.add(doc_id)
         digest = _payload_hash(payload)
-        if force or previous.get(doc_id) != digest:
+        if not force and doc_id not in previous and legacy.get(doc_id) == digest:
+            conn.execute("INSERT OR IGNORE INTO shared_search_receipts VALUES (?, ?, ?, ?)",
+                         (destination, doc_id, digest, time.time()))
+        elif force or previous.get(doc_id) != digest:
             pending_bytes += len(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
             pending.append(("set", doc_id, payload, digest))
             if len(pending) >= batch_size or pending_bytes >= MAX_BATCH_BYTES:
@@ -229,6 +248,11 @@ def publish(
         if len(pending) >= batch_size:
             flush()
     flush()
+    if legacy:
+        # Retire only migrated entries, including ones republished with fresher content.
+        conn.execute("""DELETE FROM shared_search_publications WHERE doc_id IN
+                     (SELECT doc_id FROM shared_search_receipts WHERE destination = ?)""", (destination,))
+        conn.commit()
     return PublishReport(
         scanned=scanned,
         published=published,

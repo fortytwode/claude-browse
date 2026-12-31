@@ -1449,3 +1449,36 @@ def test_tracker_requires_desktop_server_token_and_known_task(web_server):
     server.tracker.save.assert_not_called()
     assert _mutate_json(path, "POST", body)[1] == {"pending": False}
     assert server.tracker.save.call_args.args[0]["session_id"] == "tracker-thread"
+
+
+def test_board_refresh_recovers_when_reconciliation_rekeys_after_snapshot(web_server, monkeypatch):
+    base, _server = web_server
+    _board_thread("rekeyed", cwd="/w/one")
+    monkeypatch.setattr(web.projects, "resolve_project", lambda cwd: {
+        "key": "repo:example/project", "name": "project", "path": cwd,
+    })
+    snapshot = workspace.snapshot
+
+    def snapshot_then_rekey():
+        result = snapshot()
+        work_items.reconcile_sessions()
+        return result
+
+    monkeypatch.setattr(workspace, "snapshot", snapshot_then_rekey)
+    status, board = _get_json(base + "/api/board")
+    assert status == 200
+    task, = board["tasks"]
+    assert task["project_key"] == task["list_key"] == "repo:example/project"
+    assert task["list_key"] in {entry["list_key"] for entry in board["workspace"]["lists"]}
+
+
+def test_board_rejects_unrepresentable_activity_timestamps_without_losing_other_tasks(web_server):
+    base, _server = web_server
+    _board_thread("bad-time")
+    _board_thread("healthy")
+    store.upsert("bad-time", working_since=1e99)
+    status, board = _get_json(base + "/api/board")
+    assert status == 200
+    rows = {row["session_id"]: row for row in board["tasks"]}
+    assert set(rows) == {"bad-time", "healthy"}
+    assert rows["bad-time"]["last_active_at"] == 0

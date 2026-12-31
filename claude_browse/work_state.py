@@ -419,11 +419,17 @@ def build_work_state(
         turns,
         session.get("match_segment_idx"),
     )
-    latest_match_index = (
-        row_match_index
-        if selection_query.strip() and row_match_index is not None
-        else _latest_match_index(turns, selection_query)
-    )
+    # A cached index can predate recovered transcript turns. Keep its exact
+    # selection when it still matches, otherwise find the topic in the live text.
+    latest_match_index = row_match_index if selection_query.strip() else None
+    if latest_match_index is not None:
+        terms = _query_match_terms(selection_query)
+        if terms and not any(
+            text_contains_term(turns[latest_match_index][1], term) for term in terms
+        ):
+            latest_match_index = None
+    if latest_match_index is None:
+        latest_match_index = _latest_match_index(turns, selection_query)
     matched_exchange = _matched_exchange(turns, latest_match_index, selection_query)
     likely_open_question = _likely_open_question(turns)
     thread_continued_after_match = bool(

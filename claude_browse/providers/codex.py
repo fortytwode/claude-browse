@@ -71,7 +71,7 @@ def _append_turn(
     # Selection and dedup always judge the flattened form so both modes
     # emit the same turn list; flatten only changes the stored text.
     cleaned = flatten_text(text)
-    if len(cleaned) <= 3 or is_noise_text(cleaned):
+    if not cleaned or is_noise_text(cleaned):
         return
     emitted = cleaned if flatten else text.strip()
     if turns and turns[-1] == (role, emitted):
@@ -108,21 +108,21 @@ def _load_session_turns(
                         _append_turn(
                             turns,
                             "user",
-                            str(payload.get("message", "")),
+                            str(payload.get("message") or ""),
                             flatten=flatten,
                         )
                     elif event_type == "agent_message":
                         _append_turn(
                             turns,
                             "assistant",
-                            str(payload.get("message", "")),
+                            str(payload.get("message") or ""),
                             flatten=flatten,
                         )
                     elif event_type == "task_complete":
                         _append_turn(
                             turns,
                             "assistant",
-                            str(payload.get("last_agent_message", "")),
+                            str(payload.get("last_agent_message") or ""),
                             flatten=flatten,
                         )
                     continue
@@ -513,7 +513,7 @@ def load_history() -> dict[str, list[dict[str, object]]]:
 
                 sid = data.get("session_id")
                 text = data.get("text")
-                if not sid or not isinstance(text, str) or not text.strip():
+                if not isinstance(sid, str) or not sid or not isinstance(text, str) or not text.strip():
                     continue
                 entries.setdefault(sid, []).append({
                     "text": text,
@@ -911,7 +911,7 @@ def preview_messages(path: str, session_id: str) -> list[tuple[int, str]]:
 
     for idx, entry in enumerate(load_history().get(session_id, []), 1):
         cleaned = flatten_text(str(entry.get("text", "")))
-        if len(cleaned) <= 3 or is_noise_text(cleaned):
+        if not cleaned or is_noise_text(cleaned):
             continue
         messages.append((idx, cleaned[:140]))
     return messages
@@ -927,7 +927,7 @@ def transcript_turns(
     excerpt: list[tuple[str, str]] = []
     for entry in load_history().get(session_id, []):
         cleaned = flatten_text(str(entry.get("text", "")))
-        if len(cleaned) <= 3 or is_noise_text(cleaned):
+        if not cleaned or is_noise_text(cleaned):
             continue
         excerpt.append(("user", cleaned))
     return excerpt

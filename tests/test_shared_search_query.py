@@ -72,3 +72,14 @@ def test_shared_query_skips_short_input_without_embedding_call():
         vector_factory=list,
         distance_measure="COSINE",
     ) == []
+
+
+def test_nonfinite_shared_search_distance_cannot_poison_json_or_hide_a_valid_match():
+    client = _Client([{"host": "mac", "session_id": "one", "vector_distance": d,
+                       "model": "text-embedding-3-small", "dimensions": 256}
+                      for d in ("nan", "inf", 0.25)])
+    results = shared_search_query.search(
+        "find my review", client=client, embed=lambda q, m, d: [0.1] * d,
+        vector_factory=list, distance_measure="COSINE",
+    )
+    assert [match["score"] for match in results] == [0.75]

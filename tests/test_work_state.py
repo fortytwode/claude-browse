@@ -380,3 +380,21 @@ def test_inspect_repo_state_parses_branch_and_dirty(monkeypatch, tmp_path):
     assert state["branch"] == "feature/restart-card"
     assert state["dirty"] is True
     assert state["changed_files"] == 2
+
+
+def test_reopen_rechecks_stale_segment_after_short_turns_are_recovered(monkeypatch):
+    turns = [
+        ("user", "No"),
+        ("user", "This unrelated message was previously first."),
+        ("user", "Continue the unicorn design review."),
+    ]
+    monkeypatch.setattr(
+        work_state, "get_provider",
+        lambda provider: SimpleNamespace(
+            display_name="Claude", assistant_turns_available=True,
+            transcript_turns=lambda path, session_id: turns,
+        ),
+    )
+    monkeypatch.setattr(work_state, "inspect_repo_state", lambda cwd: {})
+    state = work_state.build_work_state({"provider": "claude", "match_segment_idx": 2}, "unicorn")
+    assert state["matched_exchange"] == [turns[2]]

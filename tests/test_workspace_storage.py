@@ -354,3 +354,19 @@ def test_continuation_keeps_one_task_and_historical_hooks_canonical(tmp_path):
     other = _task(tmp_path, "other-session")
     with pytest.raises(ValueError, match="another task"):
         work_items.attach_continuation(other["task_id"], store.get("new-session"), "other-session")
+
+
+def test_workspace_seeds_new_project_key_even_when_reconciliation_preserves_count(tmp_path, monkeypatch):
+    task = _task(tmp_path, "rekeyed")
+    previous = workspace.snapshot()["lists"][0]
+    workspace.update_list(previous["list_key"], name="My custom list")
+    monkeypatch.setattr(projects, "resolve_project", lambda cwd: {
+        "key": "repo:example/project", "name": "project", "path": cwd,
+    })
+
+    assert work_items.reconcile_sessions() == 1
+    context = workspace.context_for_task(task)
+
+    assert context["list_key"] == "repo:example/project"
+    by_key = {row["list_key"]: row for row in workspace.snapshot()["lists"]}
+    assert by_key[previous["list_key"]]["name"] == "My custom list"

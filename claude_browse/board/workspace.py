@@ -158,7 +158,20 @@ def _seed(conn: sqlite3.Connection) -> None:
         "SELECT project_count, folder_count FROM workspace_seed_state WHERE id = 1"
     ).fetchone()
     if state is not None and state["project_count"] == project_count and state["folder_count"] == folder_count:
-        return
+        # A hook's provisional path can become a repository key without
+        # changing the total. Check identities too, never overwrite user edits.
+        missing = conn.execute(
+            """SELECT 1 FROM project_settings AS p
+               WHERE NOT EXISTS (SELECT 1 FROM workspace_lists WHERE list_key = p.project_key)
+                 AND EXISTS (SELECT 1 FROM work_items
+                             WHERE project_key = p.project_key AND session_id IS NOT NULL)
+               UNION ALL
+               SELECT 1 FROM folders AS f
+               WHERE NOT EXISTS (SELECT 1 FROM workspace_folders WHERE folder_id = f.id)
+               LIMIT 1"""
+        ).fetchone()
+        if missing is None:
+            return
     now = time.time()
     conn.execute(
         "INSERT OR IGNORE INTO workspace_spaces (space_id, name, position, updated_at) VALUES (?, ?, ?, ?)",
@@ -228,6 +241,10 @@ def _folder(conn: sqlite3.Connection, folder_id: str) -> dict:
     return dict(row)
 
 
+class ListNotFound(ValueError):
+    """A list lookup missed, possibly because reconciliation changed the project."""
+
+
 def _list(conn: sqlite3.Connection, list_key: str) -> dict:
     row = conn.execute(
         """SELECT list_key, space_id, folder_id, name, description, working_directory,
@@ -236,7 +253,7 @@ def _list(conn: sqlite3.Connection, list_key: str) -> dict:
         (list_key,),
     ).fetchone()
     if row is None:
-        raise ValueError("list not found")
+        raise ListNotFound("list not found")
     result = dict(row)
     result["folder_status"] = _folder_status(result["working_directory"])
     return result

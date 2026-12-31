@@ -2165,3 +2165,25 @@ def test_native_resume_errors_when_provider_cannot_fork(monkeypatch, capsys):
         browse._native_resume({}, "gemini", "abc-123", "/proj", (), True)
 
     assert "cannot fork" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("marker", "action"), [
+    ("SAFE:", "open_safe"),
+    ("TOPIC:", "reenter_topic"),
+    ("PROMPT:", "print_prompt"),
+    ("BRIEF:", "print_brief"),
+    ("HANDOFF:", "print_handoff"),
+    ("STATUS:", "print_status"),
+])
+def test_empty_picker_query_preserves_control_key_action_and_empty_metadata(marker, action):
+    row = browse._encode_row_metadata("visible", "sid", "/work", "codex")
+    # fzf --print-query first writes an empty line if the user selected from Recents.
+    result = browse._parse_fzf_output(f"\n{marker}\n{row}\n", "codex")
+    assert result == (row, "codex", action, "")
+
+
+def test_plain_empty_query_selection_keeps_segment_id_and_trailing_empty_field():
+    row = browse._encode_row_metadata("visible", "sid", "/work", "codex", match_segment_idx="5")
+    selected, _, action, query = browse._parse_fzf_output(f"\n{row}\n", "codex")
+    assert browse._decode_row_metadata(selected)["match_segment_idx"] == "5"
+    assert action == "open_yolo" and query == ""
