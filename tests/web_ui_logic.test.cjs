@@ -2317,3 +2317,14 @@ test("tracker filter and project search distinguish current, previous and unknow
   assert.equal(api.taskMatches(activeTask({ tracker: { available: true, linked: [], incomplete: true } })), false);
   assert.equal(api.taskMatches(activeTask({ tracker: { available: true, linked: [] } })), true);
 });
+
+test("Clear filters restores all work and clears the status chip", () => {
+  const { api, elementFor } = loadApp({ initialize: true });
+  api.setState({ latestBoard: { tasks: [], projects: [], folders: [] } });
+  api.applySnapshot({ scope: "all", status: "archived", filters: { provider: "codex" } });
+  assert.equal(elementFor("filter-summary").textContent, "Filters · 2");
+  elementFor("clear-filters").click();
+  assert.equal(api.getState().statusFilter, "all");
+  assert.equal(elementFor("filter-summary").textContent, "No filters");
+  assert.equal(api.taskMatches(activeTask()), true);
+});

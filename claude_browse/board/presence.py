@@ -588,7 +588,7 @@ def verified_terminal_tty(session_id: str, provider: str) -> tuple[str | None, s
     deadline = time.monotonic() + TOTAL_SCAN_TIMEOUT_S
     try:
         if provider == "claude":
-            matches: set[str] = set()
+            claude_matches: set[tuple[int, str]] = set()
             root = _claude_sessions_root()
             try:
                 entries = list(root.iterdir())
@@ -600,7 +600,8 @@ def verified_terminal_tty(session_id: str, provider: str) -> tuple[str | None, s
                 if time.monotonic() >= deadline:
                     raise TimeoutError
                 try:
-                    payload = json.loads(path.read_bytes()[:METADATA_SCAN_BYTES])
+                    with path.open("rb") as handle:
+                        payload = json.loads(handle.read(METADATA_SCAN_BYTES))
                 except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                     continue
                 if not isinstance(payload, dict) or payload.get("sessionId") != session_id:
@@ -610,7 +611,9 @@ def verified_terminal_tty(session_id: str, provider: str) -> tuple[str | None, s
                     return None, "Claude process identity could not be verified."
                 output = _claude_pid_command(pid, deadline)
                 if output is None:
-                    return None, "The Claude terminal is no longer open."
+                    # A resumed session can leave an exited PID file behind.
+                    # Only a definitively absent process can be ignored.
+                    continue
                 process = next((
                     parsed for line in output.splitlines()
                     if (parsed := _parse_ps_line(line, 4)) is not None
@@ -625,10 +628,10 @@ def verified_terminal_tty(session_id: str, provider: str) -> tuple[str | None, s
                     or not _same_start(payload.get("procStart"), started)
                 ):
                     return None, "Claude process identity could not be verified."
-                matches.add(tty)
-            if len(matches) != 1:
+                claude_matches.add((pid, tty))
+            if len(claude_matches) != 1:
                 return None, "No uniquely verified Claude terminal is open for this task."
-            return matches.pop(), ""
+            return claude_matches.pop()[1], ""
 
         from claude_browse.board import terminal_bindings
 

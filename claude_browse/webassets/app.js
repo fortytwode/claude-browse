@@ -2974,6 +2974,8 @@
     });
   });
   $("clear-filters").addEventListener("click", function () {
+    statusFilter = "all";
+    activeSavedView = null;
     filters = { provider: "any", priority: "any", terminal: "any", due: "any", starred: "any", presence: "any", lastUpdate: "any", dueFrom: "", dueTo: "", lastUpdateFrom: "", lastUpdateTo: "" };
     ["tracker", "provider", "priority", "terminal", "due", "presence", "starred", "last-update"].forEach(function (name) {
       $("filter-" + name).value = "any";

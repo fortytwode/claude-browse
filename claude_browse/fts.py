@@ -2557,18 +2557,26 @@ def _request_openai_embeddings(
             return []
 
     items = body.get("data") if isinstance(body, dict) else None
-    if not isinstance(items, list):
+    if not isinstance(items, list) or len(items) != len(texts):
         return []
+    # A duplicate or missing index would attach a vector to the wrong transcript.
+    vectors = {}
     try:
-        valid_items = [item for item in items if isinstance(item, dict)]
-        ordered = sorted(valid_items, key=lambda item: int(item.get("index", 0)))
-        return [
-            [float(value) for value in item["embedding"]]
-            for item in ordered
-            if isinstance(item.get("embedding"), list)
-        ]
-    except (AttributeError, KeyError, TypeError, ValueError):
+        for item in items:
+            if not isinstance(item, dict) or not isinstance(item.get("embedding"), list):
+                return []
+            index = item.get("index")
+            if type(index) is not int or not 0 <= index < len(texts) or index in vectors:
+                return []
+            vector = [float(value) for value in item["embedding"]]
+            if not vector or (dimensions > 0 and len(vector) != dimensions):
+                return []
+            if not all(math.isfinite(v) and abs(v) <= 3.4028234663852886e38 for v in vector):
+                return []
+            vectors[index] = vector
+    except (TypeError, ValueError, OverflowError):
         return []
+    return [vectors[i] for i in range(len(texts))]
 
 
 def _sync_dense_embeddings(conn: sqlite3.Connection) -> None:

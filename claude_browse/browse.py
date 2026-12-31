@@ -1531,19 +1531,11 @@ def _parse_fzf_output(
     output: str,
     target_provider: str,
 ) -> tuple[str, str, str, str] | None:
-    text = output.strip()
-    if not text:
-        return None
-
-    lines = [line for line in text.split("\n") if line]
-    if not lines:
-        return None
-
-    # fzf --print-query prints the query first. Control-key actions add a
-    # separate marker line via print(...)+accept before the selected row.
-    selection_query = lines[0]
+    # fzf --print-query always emits the first line, even for an empty query.
+    # Dropping it turns print-only keyboard actions into ordinary launches.
+    # strip() also removes U+001F separators for trailing empty metadata fields.
+    selection_query, *row_lines = output.rstrip("\r\n").split("\n")
     marker = ""
-    row_lines = lines[1:]
 
     if row_lines and row_lines[0] == "SAFE:":
         marker = row_lines.pop(0)

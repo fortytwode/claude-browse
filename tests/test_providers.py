@@ -1341,3 +1341,29 @@ def test_malformed_records_do_not_interrupt_codex_indexing(tmp_path):
     turns = [("user", "Review the orbital launch.")]
     assert codex_provider._load_session_turns(str(path)) == turns
     assert codex_provider.load_session_turns_since(str(path)) == (turns, path.stat().st_size, False)
+
+
+def test_short_refusal_survives_claude_and_codex_transcript_import(tmp_path):
+    path = tmp_path / "session.jsonl"
+    path.write_text('{"message":{"role":"user","content":"No"}}\n')
+    assert claude_provider.transcript_turns(str(path), "sid") == [("user", "No")]
+    path.write_text(
+        '{"type":"event_msg","payload":{"type":"user_message","message":"No"}}\n'
+        '{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":null}}\n'
+    )
+    assert codex_provider.transcript_turns(str(path), "sid") == [("user", "No")]
+    assert codex_provider.load_session_turns_since(str(path))[0] == [("user", "No")]
+
+
+def test_codex_history_bad_session_id_does_not_drop_other_messages(tmp_path, monkeypatch):
+    history = tmp_path / "history.jsonl"
+    history.write_text(
+        '{"session_id":"sid","text":"Please proceed with the build."}\n'
+        '{"session_id":["malformed"],"text":"Bad record"}\n'
+        '{"session_id":"sid","text":"No"}\n'
+    )
+    monkeypatch.setattr(codex_provider, "CODEX_HISTORY_PATH", str(history))
+    monkeypatch.setattr(codex_provider, "_CODEX_HISTORY_CACHE", {})
+    assert codex_provider.transcript_turns("codex://sid", "sid") == [
+        ("user", "Please proceed with the build."), ("user", "No")
+    ]

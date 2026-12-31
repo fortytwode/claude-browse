@@ -282,7 +282,7 @@ def preview_messages(path: str, session_id: str) -> list[tuple[int, str]]:
                 if not text:
                     continue
                 cleaned = flatten_text(text)
-                if len(cleaned) <= 3 or is_noise_text(cleaned):
+                if not cleaned or is_noise_text(cleaned):
                     continue
                 messages.append((msg_num, cleaned[:140]))
     except Exception:
@@ -311,7 +311,7 @@ def transcript_turns(
                 # Selection always judges the flattened form so both modes
                 # emit the same turn list; flatten only changes the text.
                 cleaned = flatten_text(text)
-                if len(cleaned) <= 3:
+                if not cleaned:
                     continue
                 if role == "user" and is_noise_text(cleaned):
                     continue

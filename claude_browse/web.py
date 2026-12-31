@@ -132,7 +132,13 @@ def _timestamp_seconds(value: object) -> float:
             result = parsed.replace(tzinfo=parsed.tzinfo or timezone.utc).timestamp()
         except (TypeError, ValueError, OverflowError, OSError):
             return 0.0
-    return result if math.isfinite(result) and result > 0 else 0.0
+    if not math.isfinite(result) or result <= 0:
+        return 0.0
+    try:
+        datetime.fromtimestamp(result)
+    except (ValueError, OverflowError, OSError):
+        return 0.0
+    return result
 
 
 def _thread_counts(tasks: list[dict]) -> dict[str, int]:
@@ -556,7 +562,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _task_to_json(
         self, task: dict, indexed_session: dict | None = None, *,
-        workspace_seeded: bool = False, presence_state: str | None = None,
+        workspace_context: dict | None = None, presence_state: str | None = None,
         runtime: dict | None | object = commands._UNSET,
         availability: dict[str, bool] | None = None,
     ) -> dict:
@@ -595,7 +601,7 @@ class _Handler(BaseHTTPRequestHandler):
             "provider": provider,
             "cwd": cwd,
         }
-        context = workspace.context_for_task(task, seeded=workspace_seeded)
+        context = workspace_context if workspace_context is not None else workspace.context_for_task(task)
         repo = projects.resolve_project(cwd)
         last_active = max(
             _timestamp_seconds((runtime or {}).get("working_since")),
@@ -669,11 +675,22 @@ class _Handler(BaseHTTPRequestHandler):
         query = ((qs or {}).get("q") or [""])[0].strip()
         availability = _provider_availability()
         availability_check = _availability_check(availability)
-        # Read tasks before seeding the workspace snapshot. A concurrent task
-        # import can create a project/list; taking the snapshot first would
-        # leave this request with a task whose list is absent from the seed.
-        raw_tasks = work_items.list_items(include_done=True)
-        workspace_snapshot = workspace.snapshot()
+        # Read tasks first so a concurrent import waits for the next poll.
+        # Reconciliation can also *replace* an existing task's project between
+        # these reads. Retry only the local projection, before presence/FTS.
+        for _ in range(2):
+            raw_tasks = work_items.list_items(include_done=True)
+            workspace_snapshot = workspace.snapshot()
+            try:
+                contexts = [workspace.context_for_task(task, seeded=True) for task in raw_tasks]
+            except workspace.ListNotFound:
+                continue
+            list_keys = {listing["list_key"] for listing in workspace_snapshot["lists"]}
+            if all(context["list_key"] in list_keys for context in contexts):
+                break
+        else:
+            self._send_json({"error": "Workspace changed while loading. Refresh the board."}, status=503)
+            return
         for listing in workspace_snapshot["lists"]:
             listing.update(workspace.context_for_list(listing["list_key"], seeded=True))
             listing["actions"] = {
@@ -708,7 +725,7 @@ class _Handler(BaseHTTPRequestHandler):
             pass
         tasks = [
             self._task_to_json(
-                task, indexed.get(str(task.get("session_id") or "")), workspace_seeded=True,
+                task, indexed.get(str(task.get("session_id") or "")), workspace_context=contexts[index],
                 presence_state=presence_states.get(str(task.get("session_id") or ""), "unknown"),
                 runtime=runtime_rows[index], availability=availability,
             )

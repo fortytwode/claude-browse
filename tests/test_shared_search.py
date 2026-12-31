@@ -174,3 +174,45 @@ def test_large_titles_split_batches_by_bytes(monkeypatch):
     monkeypatch.setattr(shared_search, "MAX_BATCH_BYTES", 1_000)
     report = _publish(conn, client=client, host="mac")
     assert report.published == 2 and report.batches == 2
+
+
+def test_checkpoints_do_not_delete_another_hosts_documents_or_skip_another_target(monkeypatch):
+    conn, first, second = _db(), _Client(), _Client()
+    _publish(conn, client=first, host="a")
+    _publish(conn, client=first, host="b")
+    assert {row["host"] for row in first.store.values()} == {"a", "b"}
+    monkeypatch.setattr(shared_search, "COLLECTION", "another")
+    assert _publish(conn, client=second, host="a").published == 1
+    conn.execute("DELETE FROM dense_embeddings")
+    assert _publish(conn, client=second, host="a").deleted == 1
+    assert len(first.store) == 2
+    monkeypatch.undo()
+    assert _publish(conn, client=first, host="b").deleted == 1
+    assert [row["host"] for row in first.store.values()] == ["a"]
+
+
+def test_invalid_vector_does_not_delete_a_previously_valid_window():
+    conn, client = _db(), _Client()
+    _publish(conn, client=client, host="mac")
+    conn.execute("UPDATE dense_embeddings SET vector = ?", (b"bad",))
+    assert _publish(conn, client=client, host="mac").deleted == 0
+    assert len(client.store) == 1
+
+
+def test_default_destination_reuses_only_verified_legacy_receipts(monkeypatch):
+    monkeypatch.setattr(shared_search, "PROJECT", "team-projects-480520")
+    monkeypatch.setattr(shared_search, "DATABASE", "creative-dashboard")
+    monkeypatch.setattr(shared_search, "COLLECTION", "shared_search_windows")
+    conn, client = _db(), _Client()
+    _publish(conn, client=client, host="mac")
+    conn.executescript("""
+        CREATE TABLE shared_search_publications AS
+        SELECT doc_id, payload_hash, published_at FROM shared_search_receipts;
+        INSERT INTO shared_search_publications VALUES ('unknown-host', 'unknown', 1);
+        DROP TABLE shared_search_receipts;
+    """)
+    report = _publish(conn, client=client, host="mac")
+    assert report.unchanged == 1 and report.batches == 0
+    assert conn.execute("SELECT doc_id FROM shared_search_publications").fetchall() == [("unknown-host",)]
+    conn.execute("DELETE FROM dense_embeddings")
+    assert _publish(conn, client=client, host="mac").deleted == 1
