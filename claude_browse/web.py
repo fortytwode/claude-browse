@@ -47,6 +47,7 @@ from .providers import get_provider
 
 _ASSET_CONTENT_TYPES = {
     "index.html": "text/html; charset=utf-8",
+    "tracker_ui.js": "application/javascript; charset=utf-8",
     "app.js": "application/javascript; charset=utf-8",
     "app.css": "text/css; charset=utf-8",
 }
@@ -158,6 +159,8 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 self._serve_asset("index.html")
+            elif path == "/tracker_ui.js":
+                self._serve_asset("tracker_ui.js")
             elif path == "/app.js":
                 self._serve_asset("app.js")
             elif path == "/app.css":
@@ -194,7 +197,9 @@ class _Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         try:
             body = self._read_json()
-            if parsed.path == "/api/shared-search":
+            if parsed.path in ("/api/tracker/items", "/api/tracker/save"):
+                self._tracker_request(parsed.path, body)
+            elif parsed.path == "/api/shared-search":
                 query = body.get("q", "")
                 if not isinstance(query, str):
                     raise ValueError("q must be a string")
@@ -374,6 +379,28 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json({"error": str(exc)}, status=400)
         except sqlite3.Error as exc:
             self._send_json({"error": str(exc)}, status=500)
+
+    def _tracker_request(self, path, body):
+        tracker = getattr(self.server, "tracker", None)
+        if tracker is None:
+            self._send_json({"error": "Project Tracker unavailable"}, status=404)
+            return
+        if path == "/api/tracker/items":
+            self._send_json({"items": tracker.items(body.get("project_id"), body.get("scope_id"))})
+            return
+        if not isinstance(body.get("task_id"), str):
+            raise ValueError("Missing thread")
+        task = work_items.get(body["task_id"])
+        if not task:
+            raise ValueError("Unknown thread")
+        try:
+            result = tracker.save(task, body)
+        except ValueError:
+            raise
+        except Exception:
+            self._send_json({"error": "Unable to verify the conversation in Project Tracker."}, status=503)
+            return
+        self._send_json(result)
 
     def _mutation_allowed(self) -> bool:
         if not _host_allowed(self.headers.get("Host", "")):
@@ -712,7 +739,11 @@ class _Handler(BaseHTTPRequestHandler):
                 task for task in tasks if task["space_id"] == space["space_id"]
             ])
         terminal_windows = []
+        tracker = getattr(self.server, "tracker", None)
+        tracker_data = {}
         if ((qs or {}).get("desktop") or [""])[0] == "1":
+            if tracker is not None:
+                tracker_data["tracker"] = tracker.annotate(tasks)
             for window in presence.unidentified_terminals():
                 repo = projects.resolve_project(window["cwd"])
                 terminal_windows.append({
@@ -733,6 +764,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json({
             "tasks": tasks,
             "terminal_windows": terminal_windows,
+            **tracker_data,
             "projects": projects_json,
             "folders": work_items.list_folders(),
             "workspace": workspace_snapshot,
@@ -973,6 +1005,7 @@ def run_server(
     port: int = 0,
     open_browser: bool = True,
     on_ready=None,
+    tracker=None,
 ) -> None:
     """Start the local viewer in the foreground until Ctrl+C.
 
@@ -989,6 +1022,7 @@ def run_server(
     """
     server = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
     server.launch_cwd = cwd  # type: ignore[attr-defined]
+    server.tracker = tracker
     server.cwd_filter = cwd_filter  # type: ignore[attr-defined]
     server.folder_prefixes = prefixes  # type: ignore[attr-defined]
     server.session_limit = limit  # type: ignore[attr-defined]

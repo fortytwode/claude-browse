@@ -346,6 +346,7 @@
   function hasFilters() {
     return (
       (queueMode === "all" && statusFilter !== "all") ||
+      (filters.tracker || "any") !== "any" ||
       filters.provider !== "any" ||
       (filters.starred || "any") !== "any" ||
       filters.priority !== "any" ||
@@ -377,6 +378,7 @@
     $("reorder-reason").textContent = reorderLockReason();
   }
   function syncToolbarControls() {
+    syncTrackerFilter();
     $("group-by").value = groupBy;
     $("sort-by").value = sortBy;
     $("filter-status").value = statusFilter;
@@ -415,7 +417,7 @@
     if (queueMode === "all" && statusFilter !== "all")
       filterLabels.push("Work: " + selectedOptionText("filter-status", statusFilter));
     [
-      ["provider", "Provider"], ["priority", "Priority"], ["terminal", "State"],
+      ["tracker", "Project"], ["provider", "Provider"], ["priority", "Priority"], ["terminal", "State"],
       ["presence", "Terminal"], ["starred", ""], ["due", "Due"], ["lastUpdate", "Updated"],
     ].forEach(function (entry) {
       var field = entry[0], value = filters[field] || "any";
@@ -653,7 +655,83 @@
     var days = FILTER_WINDOWS[filter];
     return !days || timestamp >= Date.now() / 1000 - days * 86400;
   }
-  function taskMatches(task) {
+  function trackerProjects() {
+    return (latestBoard && latestBoard.tracker && latestBoard.tracker.projects) || [];
+  }
+  function trackerSpaces() {
+    return (latestBoard && latestBoard.tracker && latestBoard.tracker.spaces) || [];
+  }
+  function trackerFor(task) {
+    return task.tracker || null;
+  }
+  async function trackerItems(id, scope) {
+    var data = await request("/api/tracker/items", { method: "POST", body: JSON.stringify({ project_id: id, scope_id: scope }) });
+    return data.items;
+  }
+  async function saveTracker(task, payload) {
+    var result = await mutate("/api/tracker/save", "POST", Object.assign({}, payload, {
+      task_id: task.task_id, session_id: task.session_id, provider: task.session_provider,
+      scope_id: task.tracker.scope_id,
+    }));
+    if (result.pending) toast("Saved. Waiting for Project Tracker to refresh.");
+    // Let the chooser close before the board's edit guard runs.
+    setTimeout(function () { fetchBoard(true); }, 0);
+  }
+  function matchesTracker(task) {
+    var id = filters.tracker, info = trackerFor(task);
+    if (!desktopMode || !id || id === "any") return true;
+    if (!info) return false;
+    if (id === "unlinked") return info.available && !info.incomplete && !info.linked.length;
+    return info.current === id || (filters.includePrevious && info.linked.includes(id));
+  }
+  function trackerSearch(task, query) {
+    var info = trackerFor(task);
+    return desktopMode && info && info.linked.length && trackerProjects().some(function (project) {
+      return (project.id === info.current || (filters.includePrevious && info.linked.includes(project.id))) && project.name.toLowerCase().includes(query);
+    });
+  }
+  function syncTrackerFilter() {
+    var enabled = desktopMode && latestBoard && latestBoard.tracker && latestBoard.tracker.projects,
+      select = $("filter-tracker"), value = filters.tracker || "any";
+    $("tracker-filter-label").hidden = !enabled && value === "any";
+    $("tracker-history-label").hidden = !enabled || value === "unlinked";
+    if (!enabled && value === "any") return;
+    $("tracker-history").checked = Boolean(filters.includePrevious);
+    var counts = new Map(), unlinked = 0;
+    (latestBoard.tasks || []).forEach(function (task) {
+      var info = trackerFor(task);
+      if (!info || !taskMatches(task, true)) return;
+      if (!info.linked.length && info.available && !info.incomplete) unlinked++;
+      (filters.includePrevious ? info.linked : [info.current]).forEach(function (id) {
+        if (id) counts.set(id, (counts.get(id) || 0) + 1);
+      });
+    });
+    var names = new Set(), duplicates = new Set();
+    trackerProjects().forEach(function (p) {
+      if (names.has(p.name)) duplicates.add(p.name);
+      names.add(p.name);
+    });
+    var options = [["any", "All projects"], ["unlinked", "Unlinked (" + unlinked + ")"]];
+    trackerProjects().slice().sort(function (a, b) { return a.name.localeCompare(b.name); }).forEach(function (p) {
+      if (!counts.has(p.id) && p.id !== value) return;
+      var label = duplicates.has(p.name) ? [p.space, p.folder, p.name].filter(Boolean).join(" › ") : p.name;
+      options.push([p.id, label + " (" + (counts.get(p.id) || 0) + ")"]);
+    });
+    if (!options.some(function (o) { return o[0] === value; })) options.push([value, "Project unavailable"]);
+    var signature = JSON.stringify(options);
+    if (select.dataset.options !== signature) {
+      select.dataset.options = signature;
+      select.replaceChildren();
+      options.forEach(function (entry) {
+        var option = el("option", "", entry[1]);
+        option.value = entry[0];
+        select.appendChild(option);
+      });
+    }
+    select.value = value;
+  }
+  function taskMatches(task, ignoreTracker) {
+    if (ignoreTracker !== true && !matchesTracker(task)) return false;
     if (selectedProject && taskProjectKey(task) !== selectedProject) return false;
     var status = task.work_status === "done" ? "completed" : task.work_status;
     if (queueMode === "all" && statusFilter !== "all" && status !== statusFilter)
@@ -675,7 +753,8 @@
       latestBoard.search_task_lookup[task.task_id]
     );
     var authoritativeSearch = Boolean(latestBoard && String(latestBoard.search_query || "").toLowerCase() === query && ["url", "phrase"].indexOf(latestBoard.search_match_kind) >= 0);
-    if (query && !(serverMatch || (!authoritativeSearch && [
+    var projectMatch = query && (!authoritativeSearch || latestBoard.search_match_kind !== "url") && trackerSearch(task, query);
+    if (query && !(serverMatch || projectMatch || (!authoritativeSearch && [
         task.title,
         task.summary,
         task.project_name,
@@ -2045,6 +2124,8 @@
     var root = $("task-groups"),
       tasks = visibleTasks();
     root.replaceChildren();
+    if (!tasks.length && (filters.tracker || "any") !== "any")
+      return empty(root, data.tracker && data.tracker.projects ? "No threads match this project filter." : "Project data unavailable. Clear the project filter to see all threads.");
     if (!tasks.length) return empty(root, queueMode === "open" ? "No verified open terminals. Choose All threads to review saved work." : "No tasks match this view.");
     if (desktopMode) {
       sorted(tasks).forEach(function (task) { root.appendChild(renderDesktopThread(task)); });
@@ -2149,6 +2230,13 @@
     dialog.showModal();
     input.focus();
   }
+  var trackerUI = window.createTrackerUI({
+    el: el,
+    trackerProjects: () => trackerProjects(),
+    trackerItems: (id, scope) => trackerItems(id, scope),
+    trackerSpaces: () => trackerSpaces(),
+    saveTracker: (task, data) => saveTracker(task, data),
+  });
   function renderDesktopThread(task) {
     var row = el("div", "desktop-thread"),
       isOpen = taskPresence(task) === "open",
@@ -2268,7 +2356,13 @@
     repo.title = task.repo_path || task.session_cwd || "";
     folder.title = cwd;
     age.title = activityTime(task) ? new Date(activityTime(task) * 1000).toLocaleString() : "No conversation activity timestamp is available.";
-    metadata.append(repo, folder, provider, status, age);
+    var tracker = !task.terminal_window && trackerFor(task);
+    if (tracker) {
+      if (latestBoard && latestBoard.tracker) tracker.scope_id = latestBoard.tracker.scope_id;
+      row.classList.add("has-tracker");
+      age.textContent = age.textContent.replace(/^Updated /, "").replace(" min ago", "m ago");
+    } else metadata.append(repo, folder);
+    metadata.append(provider, status, age);
     row.classList.toggle("is-snoozed", isSnoozed(task));
     if (task.snoozed_until) {
       var reminder = el("span", "desktop-thread-reminder", reminderDue(task) ? "Reminder due" : isSnoozed(task) ? "Snoozed" : "Reminder inactive");
@@ -2280,7 +2374,9 @@
       warning.title = "The saved thread name exists, but its conversation file is missing on this Mac. Switching agents requires that history.";
       metadata.appendChild(warning);
     }
-    row.append(identity, metadata, actions);
+    row.appendChild(identity);
+    if (tracker) row.appendChild(trackerUI.renderTrackerLine(task, tracker, repo, folder));
+    row.append(metadata, actions);
     return row;
   }
   function renderBoardWithFocus(id) {
@@ -2385,7 +2481,9 @@
         if (seq === boardSeq && !hasProtectedWorkControls()) {
           $("board-error").hidden = true;
           renderBoard(data);
-          $("board-sync").textContent = "Live · checked " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+          var trackerState = data.tracker && data.tracker.status;
+          $("board-sync").textContent = "Live · checked " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+            + (trackerState === "loading" ? " · Loading projects…" : trackerState === "unavailable" ? " · Tracker unavailable" : "");
         }
       })
       .catch(function (error) {
@@ -2513,6 +2611,8 @@
     collapsedGroups = snapshot.collapsedGroups && typeof snapshot.collapsedGroups === "object" ? Object.assign(Object.create(null), snapshot.collapsedGroups) : Object.create(null);
     var savedFilters = snapshot.filters || {};
     filters = {
+      tracker: desktopMode && typeof savedFilters.tracker === "string" ? savedFilters.tracker : "any",
+      includePrevious: desktopMode && savedFilters.includePrevious === true,
       provider:
         ["any", "claude", "codex"].indexOf(savedFilters.provider) >= 0
           ? savedFilters.provider
@@ -2849,8 +2949,14 @@
   $("filter-status").addEventListener("change", function () {
     selectStatus(this.value);
   });
-  ["provider", "priority", "terminal", "due", "presence", "starred", "last-update"].forEach(function (name) {
+  $("tracker-history").addEventListener("change", function () {
+    filters.includePrevious = this.checked;
+    activeSavedView = null;
+    renderBoard(latestBoard);
+  });
+  ["tracker", "provider", "priority", "terminal", "due", "presence", "starred", "last-update"].forEach(function (name) {
     $("filter-" + name).addEventListener("change", function () {
+      if (name === "tracker" && ["any", "unlinked"].includes(this.value)) filters.includePrevious = false;
       filters[name === "last-update" ? "lastUpdate" : name] = this.value;
       activeSavedView = null;
       renderBoard(latestBoard);
@@ -2869,7 +2975,7 @@
   });
   $("clear-filters").addEventListener("click", function () {
     filters = { provider: "any", priority: "any", terminal: "any", due: "any", starred: "any", presence: "any", lastUpdate: "any", dueFrom: "", dueTo: "", lastUpdateFrom: "", lastUpdateTo: "" };
-    ["provider", "priority", "terminal", "due", "presence", "starred", "last-update"].forEach(function (name) {
+    ["tracker", "provider", "priority", "terminal", "due", "presence", "starred", "last-update"].forEach(function (name) {
       $("filter-" + name).value = "any";
     });
     renderBoard(latestBoard);

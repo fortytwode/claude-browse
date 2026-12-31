@@ -208,6 +208,8 @@ function loadApp({ DateImpl = Date, fetchImpl, initialize = false, setTimeoutImp
     clearTimeout: clearTimeoutImpl || (() => {}),
     window,
   };
+  const trackerPath = path.join(path.dirname(APP_PATH), "tracker_ui.js");
+  vm.runInNewContext(fs.readFileSync(trackerPath, "utf8"), context, { filename: trackerPath });
   const testExports = `
 globalThis.testApi = {
   fetchBoard,
@@ -218,6 +220,13 @@ globalThis.testApi = {
   isDueTodayOrOverdue,
   renderTaskRow,
   renderDesktopThread,
+  setTrackerMocks(info, projects, items, spaces, save) {
+    trackerFor = () => info;
+    trackerProjects = () => projects;
+    trackerItems = items;
+    trackerSpaces = () => spaces;
+    saveTracker = save;
+  },
   activityAge,
   reminderDue,
   localDateTimeValue,
@@ -2177,4 +2186,134 @@ test("cleared or empty custom filters leave no stale chips or count", () => {
   assert.equal(elementFor("active-filter-list").children.length, 0);
   assert.equal(elementFor("sort-summary").textContent.includes("↑"), false);
   assert.equal(elementFor("sort-summary").textContent.includes("↓"), false);
+});
+
+function trackerFixture(overrides = {}, items = async () => [{ id: "item-1", title: "Existing work" }], onSave) {
+  const { api, document } = loadApp({ desktop: true });
+  document.body = document.createElement("body");
+  const saves = [];
+  api.setTrackerMocks(
+    { current: "p1", linked: ["p1", "p2"], suggested: ["p2", "p3"], available: true, ...overrides },
+    [
+      { id: "p1", name: "Planning", folder: "Growth", space: "Team" },
+      { id: "p2", name: "Planning", folder: "Operations", space: "Team" },
+      { id: "p3", name: "Travel", folder: "", space: "Team" },
+    ],
+    items,
+    [{ id: "s", name: "Team", folders: [{ id: "f", name: "Growth" }] }],
+    onSave || (async (task, data) => { saves.push({ ...data }); }),
+  );
+  const row = api.renderDesktopThread(activeTask({ repo_name: "team-ops", session_cwd: "/repos/team-ops/reviews" }));
+  const pick = findByClass(row, "desktop-project-picker");
+  function open() {
+    pick.click();
+    return findByClass(document.body, "tracker-dialog");
+  }
+  return { row, pick, open, saves, api };
+}
+
+test("project row disambiguates names, hides linked repo, preserves repo on hover and switches a linked project", async () => {
+  const { row, pick, open, saves } = trackerFixture();
+  assert.equal(findByClass(row, "desktop-thread-repo"), null);
+  assert.equal(pick.children[0].textContent, "Team › Growth › Planning");
+  assert.match(pick.title, /team-ops\/reviews/);
+  const dialog = open();
+  const choices = findAllByClass(dialog, "tracker-project");
+  assert.equal(choices.length, 3);
+  assert.equal(choices[0].getAttribute("aria-current"), "true");
+  choices[1].click();
+  await flush();
+  assert.deepEqual(saves, [{ action: "select", project_id: "p2" }]);
+  assert.equal(dialog.open, false);
+});
+
+test("unlinked project picker searches, loads work only on choice, and links the exact work item", async () => {
+  const { row, pick, open, saves } = trackerFixture({ current: null, linked: [] });
+  assert.equal(pick.children[0].textContent, "Link project");
+  assert.equal(findByClass(row, "desktop-thread-repo").textContent, "team-ops");
+  const dialog = open();
+  const search = dialog.children[3].children[0];
+  search.value = "trav";
+  search.dispatch("input");
+  const matches = findAllByClass(dialog, "tracker-project");
+  assert.equal(matches.length, 1);
+  matches[0].click();
+  await flush();
+  assert.deepEqual(saves, []);
+  findByClass(dialog, "tracker-item").click();
+  await flush();
+  assert.deepEqual(saves, [{ action: "link", project_id: "p3", item_id: "item-1" }]);
+});
+
+test("tracker picker keeps ambiguous sessions distinct from uncaptured and unidentified ones", () => {
+  const { pick } = trackerFixture({ current: null });
+  assert.equal(pick.children[0].textContent, "Choose project");
+  const locked = trackerFixture({ current: null, linked: [], available: false, reason: "Not captured" });
+  assert.equal(locked.pick.disabled, true);
+  assert.match(locked.pick.title, /Not captured/);
+  assert.equal(findByClass(locked.api.renderDesktopThread(activeTask({ terminal_window: {} })), "desktop-project-picker"), null);
+});
+
+test("creating a project previews its shared work title and requires a selected space before submitting", async () => {
+  const { open, saves } = trackerFixture();
+  const dialog = open();
+  findByClass(dialog, "tracker-new").click();
+  const [name, space, folder, title] = dialog.children[3].children.filter(node => node.tagName === "LABEL").map(node => node.children[0]);
+  assert.equal(title.value, "Task one");
+  name.value = "Client onboarding";
+  const confirm = findByClass(dialog, "tracker-confirm");
+  confirm.click();
+  assert.deepEqual(saves, []);
+  space.value = "s";
+  space.dispatch("change");
+  folder.value = "f";
+  title.value = "Public title";
+  confirm.click();
+  confirm.click();
+  await flush();
+  assert.deepEqual(saves, [{ action: "create_project", name: "Client onboarding", title: "Public title", space_id: "s", folder_id: "f" }]);
+});
+
+test("work links cannot race a return to the project list, and failed saves retain the form", async () => {
+  let resolve;
+  const pending = new Promise(done => { resolve = done; });
+  const { open } = trackerFixture({}, () => pending, async () => { throw new Error("Permission denied"); });
+  const dialog = open();
+  findAllByClass(dialog, "tracker-project")[2].click();
+  findByClass(dialog, "tracker-back").click();
+  resolve([{ id: "i", title: "Late work" }]);
+  await flush();
+  assert.equal(findByClass(dialog, "tracker-item"), null);
+  findAllByClass(dialog, "tracker-project")[2].click();
+  await flush();
+  findByClass(dialog, "tracker-new").click();
+  findByClass(dialog, "tracker-confirm").click();
+  await flush();
+  assert.equal(dialog.open, true);
+  assert.equal(findByClass(dialog, "tracker-notice").textContent, "Permission denied");
+  assert.equal(dialog.children[3].disabled, false);
+});
+
+test("tracker filter and project search distinguish current, previous and unknown projects", () => {
+  const { api, elementFor } = loadApp({ desktop: true });
+  const task = activeTask({ tracker: { current: "a", linked: ["a", "b"], available: true } });
+  const board = { tasks: [task], tracker: { projects: [{ id: "a", name: "Team review" }, { id: "b", name: "Hiring" }] },
+    search_query: "team review", search_match_kind: "phrase" };
+  const filters = { provider: "any", priority: "any", terminal: "any", due: "any", tracker: "any" };
+  api.setState({ latestBoard: board, queueMode: "all", statusFilter: "all", filters });
+  elementFor("work-search").value = "team review";
+  assert.equal(api.taskMatches(task), true);
+  elementFor("work-search").value = "Hiring";
+  assert.equal(api.taskMatches(task), false);
+  filters.includePrevious = true;
+  assert.equal(api.taskMatches(task), true);
+  elementFor("work-search").value = "";
+  filters.tracker = "b";
+  assert.equal(api.taskMatches(task), true);
+  filters.includePrevious = false;
+  assert.equal(api.taskMatches(task), false);
+  filters.tracker = "unlinked";
+  assert.equal(api.taskMatches(activeTask()), false);
+  assert.equal(api.taskMatches(activeTask({ tracker: { available: true, linked: [], incomplete: true } })), false);
+  assert.equal(api.taskMatches(activeTask({ tracker: { available: true, linked: [] } })), true);
 });
