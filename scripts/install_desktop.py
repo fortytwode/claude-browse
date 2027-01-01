@@ -244,7 +244,7 @@ def check() -> tuple[bool, str]:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--check", action="store_true", help="check the installed app without changing it")
     parser.add_argument("--open", action="store_true", help="open the app after ensuring it is installed")
     args = parser.parse_args(argv)

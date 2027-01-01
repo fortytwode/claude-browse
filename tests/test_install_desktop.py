@@ -101,7 +101,8 @@ def test_main_help_exits_without_installing_or_checking(installer, monkeypatch, 
     assert "--open" in output
 
 
-def test_main_unknown_option_exits_without_installing_or_checking(installer, monkeypatch, capsys):
+@pytest.mark.parametrize("flag", ["--unknown-option", "--o"])
+def test_main_unknown_option_exits_without_installing_or_checking(installer, monkeypatch, capsys, flag):
     def unexpected(*_args, **_kwargs):
         pytest.fail("an unknown option must not install or check the app")
 
@@ -109,7 +110,7 @@ def test_main_unknown_option_exits_without_installing_or_checking(installer, mon
     monkeypatch.setattr(installer, "check", unexpected)
 
     with pytest.raises(SystemExit) as exc:
-        installer.main(["--unknown-option"])
+        installer.main([flag])
 
     assert exc.value.code == 2
     assert "unrecognized arguments" in capsys.readouterr().err
