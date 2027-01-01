@@ -1551,8 +1551,9 @@ dialog::backdrop {
 .desktop-compact #reorder-reason { display: none; }
 .desktop-compact .board-page { display: block; }
 .desktop-compact .work-main { padding: 0; }
-.desktop-compact .view-tabs { margin: 0; padding: 0 10px; gap: 14px; min-height: 35px; }
-.desktop-compact .scope-tab { font-size: 12px; padding: 10px 0 8px; }
+.desktop-compact .view-tabs { margin: 0; padding: 0 4px; gap: 2px; align-items: center; min-height: 35px; }
+.desktop-compact .scope-tab { font-size: 12px; padding: 6px; border: 0; border-radius: 5px; }
+.desktop-compact .scope-tab.active { background: #45314f; font-weight: 650; }
 .desktop-compact #unknown-count { display: none; }
 .desktop-compact .board-toolbar { margin: 0; padding: 8px 10px; }
 .desktop-compact .toolbar-controls,
@@ -1652,7 +1653,9 @@ dialog::backdrop {
   grid-template-areas: "name actions" "project actions" "meta actions";
 }
 .desktop-tracker { grid-area: project; display: flex; align-items: center; min-width: 0; gap: 6px; }
-.desktop-tracker .desktop-thread-repo, .desktop-tracker .desktop-thread-folder { min-width: 0; }
+.desktop-tracker .desktop-thread-repo, .desktop-tracker .desktop-thread-folder {
+  min-width: 0; max-width: none; color: #bb9fc9;
+}
 .desktop-project-picker {
   display: inline-flex; align-items: center; gap: 5px; flex: none; max-width: 100%;
   min-height: 20px; padding: 0; border: 0; border-radius: 4px;
@@ -1703,6 +1706,3 @@ dialog::backdrop {
 .tracker-list h3:first-child { margin-top: 0; }
 .tracker-list [aria-current="true"] { background: #45314f; font-weight: 600; }
 .tracker-notice:not(:empty) { margin-top: 8px; font-size: 12px; }
-@media (max-width: 440px) {
-  .desktop-tracker .desktop-thread-folder { display: none; }
-}

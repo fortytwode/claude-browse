@@ -23,6 +23,11 @@ When the local Project Tracker CLI is installed at
 reads the signed-in workspace and local conversation links in the background.
 The regular web viewer and relay do not enable this integration.
 
+When no project is selected, the row shows the innermost working folder
+for that conversation, or the repository name at its root. Hover to see the
+path. The project chooser keeps that path visible while you choose a Tracker
+space and optional folder. Linking replaces the folder label with the project.
+
 Click a project name to switch between linked projects or **Link project**
 to choose a work item. Repo matches are suggestions. Creating a project or
 item shares the entered name and work title with Project Tracker. The conversation
