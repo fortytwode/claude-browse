@@ -213,6 +213,8 @@ function loadApp({ DateImpl = Date, fetchImpl, initialize = false, setTimeoutImp
   const testExports = `
 globalThis.testApi = {
   fetchBoard,
+  fetchTrackerUpdates,
+  saveTracker,
   fetchSessions,
   scheduleBoardPoll,
   renderBoard,
@@ -2186,6 +2188,90 @@ test("cleared or empty custom filters leave no stale chips or count", () => {
   assert.equal(elementFor("active-filter-list").children.length, 0);
   assert.equal(elementFor("sort-summary").textContent.includes("↑"), false);
   assert.equal(elementFor("sort-summary").textContent.includes("↓"), false);
+});
+
+test("desktop applies a newly linked project without awaiting the next full board refresh", async () => {
+  const pending = [];
+  const { api } = loadApp({ desktop: true, fetchImpl: (path, options) =>
+    new Promise(resolve => pending.push({ path, options, reply: data => resolve({ ok: true, json: async () => data }) })) });
+  const task = activeTask({ session_provider: "codex", session_id: "a", terminal_open: true });
+  const tracker = { projects: [], spaces: [], revision: "old", scope_id: "account" };
+  const board = { tracker, tasks: [task], projects: [], folders: [] };
+  api.setState({ latestBoard: board });
+  const full = api.fetchBoard();
+  const refresh = api.fetchTrackerUpdates();
+  assert.equal(pending[1].path, "/api/tracker/updates");
+  assert.deepEqual(JSON.parse(pending[1].options.body), { revision: "old" });
+  const info = { current: "p", linked: ["p"], available: true };
+  pending[1].reply({
+    tracker: { ...tracker, revision: "new", projects: [{ id: "p", name: "Planning" }] },
+    rows: { "task-1": ["codex", "a", info] },
+  });
+  await refresh;
+  pending[0].reply({ ...board, tracker, tasks: [{ ...task, tracker: null }] });
+  await full;
+  const updated = api.getState().latestBoard;
+  assert.equal(updated.tracker.revision, "new");
+  assert.equal(updated.tasks[0].tracker.current, "p");
+  assert.equal(findByClass(api.renderDesktopThread(task), "desktop-project-picker").children[0].textContent, "Planning");
+});
+
+test("an earlier tracker request cannot cancel a newer full board refresh", async () => {
+  const replies = [];
+  const { api } = loadApp({ desktop: true, fetchImpl: () =>
+    new Promise(resolve => replies.push(data => resolve({ ok: true, json: async () => data }))) });
+  const board = { tasks: [], projects: [], folders: [], tracker: { revision: "initial" } };
+  api.setState({ latestBoard: board });
+  const refresh = api.fetchTrackerUpdates();
+  const full = api.fetchBoard();
+  replies[0]({ tracker: { revision: "stale" }, rows: {} });
+  await refresh;
+  assert.equal(board.tracker.revision, "initial");
+  replies[1]({ ...board, tracker: { revision: "latest" } });
+  await full;
+  assert.equal(api.getState().latestBoard.tracker.revision, "latest");
+});
+
+test("saving in the chooser checks the confirmed project as soon as the dialog closes", async () => {
+  const timers = [], calls = [];
+  const { api } = loadApp({ desktop: true,
+    setTimeoutImpl: (callback, delay) => { timers.push({ callback, delay }); return timers.length; },
+    fetchImpl: async path => {
+      calls.push(path);
+      return { ok: true, json: async () => path.endsWith("/save") ? { pending: false } : {
+        tracker: { revision: "new", projects: [{ id: "p", name: "Planning" }] },
+        rows: { "task-1": ["codex", "a", { current: "p", linked: ["p"], available: true }] },
+      } };
+    },
+  });
+  const task = activeTask({ session_provider: "codex", session_id: "a", tracker: { scope_id: "account" } });
+  api.setState({ latestBoard: { tasks: [task], projects: [], folders: [], tracker: { revision: "old" } } });
+  await api.saveTracker(task, { action: "link", project_id: "p", item_id: "work" });
+  timers.find(t => t.delay === 0).callback();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["/api/tracker/save", "/api/tracker/updates"]);
+  assert.equal(task.tracker.current, "p");
+});
+
+test("tracker updates defer during editing and never apply links to another session", async () => {
+  const calls = [];
+  const { api, document } = loadApp({ desktop: true, fetchImpl: path => {
+    calls.push(path);
+    return Promise.resolve({ ok: true, json: async () => ({
+      tracker: { projects: [], revision: "next" },
+      rows: { "task-1": ["codex", "old", { current: "wrong" }] },
+    }) });
+  } });
+  const task = activeTask({ session_provider: "codex", session_id: "new" });
+  api.setState({ latestBoard: { tasks: [task], projects: [], folders: [], tracker: { revision: "old" } } });
+  const selector = document.querySelector;
+  document.querySelector = query => query === "dialog[open]" ? {} : null;
+  await api.fetchTrackerUpdates();
+  assert.equal(calls.length, 0);
+  document.querySelector = selector;
+  await api.fetchTrackerUpdates();
+  assert.equal(calls.length, 1);
+  assert.equal(task.tracker, undefined);
 });
 
 function trackerFixture(overrides = {}, items = async () => [{ id: "item-1", title: "Existing work" }], onSave) {

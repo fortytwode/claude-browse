@@ -45,6 +45,9 @@
     },
     collapsedFolders = Object.create(null);
   var boardTimer = null,
+    boardChecked = "",
+    trackerTimer = null,
+    trackerPolling = false,
     boardPollingPaused = false,
     boardResumePending = false,
     boardResumeGeneration = 0,
@@ -111,7 +114,7 @@
     // Bound board reads too: polling waits for this promise before scheduling
     // its next attempt. A lost connection must not stop updates indefinitely.
     var taskEdit = options.method === "PATCH" && path.indexOf("/api/tasks/") === 0,
-      boardRead = path === "/api/meta" || path.split("?")[0] === "/api/board",
+      boardRead = path === "/api/meta" || path === "/api/tracker/updates" || path.split("?")[0] === "/api/board",
       controller = taskEdit || boardRead ? new AbortController() : null,
       timer = controller
         ? setTimeout(function () {
@@ -674,8 +677,54 @@
       scope_id: task.tracker.scope_id,
     }));
     if (result.pending) toast("Saved. Waiting for Project Tracker to refresh.");
-    // Let the chooser close before the board's edit guard runs.
-    setTimeout(function () { fetchBoard(true); }, 0);
+    // The confirmed catalog is ready. Let the chooser close before repainting.
+    scheduleTrackerPoll(0);
+  }
+  function scheduleTrackerPoll(delay) {
+    if (!desktopMode || boardPollingPaused || document.hidden || trackerPolling ||
+        !latestBoard || !latestBoard.tracker) return;
+    if (trackerTimer !== null) clearTimeout(trackerTimer);
+    trackerTimer = setTimeout(function () {
+      trackerTimer = null;
+      trackerPolling = true;
+      fetchTrackerUpdates().finally(function () {
+        trackerPolling = false;
+        scheduleTrackerPoll(1000);
+      });
+    }, delay);
+  }
+  async function fetchTrackerUpdates() {
+    var board = latestBoard, seq = boardSeq;
+    if (!desktopMode || boardPollingPaused || document.hidden || !board || !board.tracker ||
+        hasProtectedWorkControls()) return;
+    var data;
+    try {
+      data = await request("/api/tracker/updates", {
+        method: "POST", body: JSON.stringify({ revision: board.tracker.revision }),
+      });
+    } catch (_) {
+      return; // Normal board polling still handles unavailable integrations.
+    }
+    if (!data.tracker || !data.rows || board !== latestBoard || seq !== boardSeq || boardPollingPaused ||
+        document.hidden || hasProtectedWorkControls()) return;
+    // A task may have been reattached to a different conversation in the meantime.
+    board.tasks.forEach(function (task) {
+      var row = data.rows[task.task_id];
+      if (row && row[0] === task.session_provider && row[1] === task.session_id) {
+        task.tracker = row[2];
+      } else {
+        delete task.tracker;
+      }
+    });
+    board.tracker = data.tracker;
+    ++boardSeq; // An older, slower full-board response must not undo this update.
+    renderBoard(board);
+    if (boardChecked && $("board-error").hidden) showBoardSync(board);
+  }
+  function showBoardSync(board) {
+    var state = board.tracker && board.tracker.status;
+    $("board-sync").textContent = "Live · checked " + boardChecked
+      + (state === "loading" ? " · Loading projects…" : state === "unavailable" ? " · Tracker unavailable" : "");
   }
   function matchesTracker(task) {
     var id = filters.tracker, info = trackerFor(task);
@@ -2481,9 +2530,9 @@
         if (seq === boardSeq && !hasProtectedWorkControls()) {
           $("board-error").hidden = true;
           renderBoard(data);
-          var trackerState = data.tracker && data.tracker.status;
-          $("board-sync").textContent = "Live · checked " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-            + (trackerState === "loading" ? " · Loading projects…" : trackerState === "unavailable" ? " · Tracker unavailable" : "");
+          if (trackerTimer === null) scheduleTrackerPoll(1000);
+          boardChecked = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+          showBoardSync(data);
         }
       })
       .catch(function (error) {
@@ -2509,6 +2558,7 @@
     boardPollingPaused = false;
     if (boardResumePending) return;
     boardResumePending = true;
+    scheduleTrackerPoll(0);
     var generation = ++boardResumeGeneration;
     fetchBoard().finally(function () {
       if (generation !== boardResumeGeneration) return;
@@ -3199,6 +3249,8 @@
     });
   window.addEventListener("pagehide", function () {
     boardPollingPaused = true;
+    if (trackerTimer !== null) clearTimeout(trackerTimer);
+    trackerTimer = null;
     ++boardResumeGeneration;
     boardResumePending = false;
     if (boardTimer !== null) clearTimeout(boardTimer);

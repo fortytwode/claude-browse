@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -23,6 +24,7 @@ def _repo(value):
 class Catalog:
     def __init__(self, data, choices):
         self.scope = data["scope_id"]
+        self.revision = secrets.token_hex(12)
         self.projects = {p["id"]: p for p in data["projects"]}
         self.spaces = data["spaces"]
         self.items = {i["id"]: i for i in data["items"]}
@@ -66,7 +68,8 @@ class Catalog:
             key = task.get("project_key", "")
             suggested = self.suggestions.get(_repo(key[5:]), []) if key and key.startswith("repo:") else []
             task["tracker"] = {"linked": [], "current": None, **row, "suggested": suggested}
-        return {"scope_id": self.scope, "projects": list(self.projects.values()), "spaces": self.spaces}
+        return {"scope_id": self.scope, "revision": self.revision,
+                "projects": list(self.projects.values()), "spaces": self.spaces}
 
 
 class Tracker:
@@ -98,7 +101,12 @@ class Tracker:
         }
 
     def _load(self):
-        self.snapshot = Catalog(self.client.catalog(), self._choices())
+        previous = self.snapshot
+        catalog = Catalog(self.client.catalog(), self._choices())
+        if (previous and previous.scope == catalog.scope and previous.rows == catalog.rows
+                and previous.projects == catalog.projects and previous.spaces == catalog.spaces):
+            catalog.revision = previous.revision
+        self.snapshot = catalog
         self._next = time.monotonic() + 45
 
     def _refresh(self):
@@ -111,9 +119,18 @@ class Tracker:
         finally:
             self._lock.release()
 
-    def refresh_if_due(self):
-        if time.monotonic() >= self._next and self._lock.acquire(False):
-            threading.Thread(target=self._refresh, daemon=True).start()
+    def refresh_if_due(self, *, watch_links=False):
+        if not self._lock.acquire(False):
+            return
+        try:
+            if time.monotonic() >= self._next or (watch_links and self.snapshot and self.client.links_changed()):
+                worker = threading.Thread(target=self._refresh, daemon=True)
+                worker.start()
+                return worker
+        except Exception:
+            self._lock.release()
+            raise
+        self._lock.release()
 
     def annotate(self, tasks):
         self.refresh_if_due()
@@ -207,7 +224,12 @@ class Tracker:
             self.snapshot = None
             self._next = 0
             return {"pending": True}
-        return {"pending": self.snapshot.rows.get(key, {}).get("current") != project}
+        pending = self.snapshot.rows.get(key, {}).get("current") != project
+        if pending:
+            # Retry a delayed read once without repeating the write.
+            self.client.invalidate_metadata()
+            self._next = 0
+        return {"pending": pending}
 
     def _remember(self, scope, association, project):
         choices = self._choices()

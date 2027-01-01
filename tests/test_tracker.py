@@ -85,6 +85,8 @@ def test_new_project_capture_and_link(tracker, data):
     result = tracker.save(TASK, dict(BODY, action="create_project", space_id="space",
                                     folder_id="folder", name="one", title="Chosen title"))
     assert result["pending"]
+    assert tracker._next == 0
+    client.invalidate_metadata.assert_called_once_with()
     client.capture.assert_called_once_with("codex", "thread", None)
     client.create_project.assert_called_once_with("one", "space", "folder")
     client.create_item.assert_called_once_with("three", "Chosen title")
@@ -109,3 +111,22 @@ def test_invalid_preferences_and_unavailable_tracker(tracker):
     tasks = [dict(TASK)]
     assert tracker.annotate(tasks) == {"status": "unavailable"}
     assert "tracker" not in tasks[0]
+
+
+def test_link_watch_bypasses_the_normal_interval_and_coalesces_reads(tracker, data, monkeypatch):
+    jobs = []
+    monkeypatch.setattr("threading.Thread.start", lambda thread: jobs.append(thread))
+    revision = tracker.snapshot.revision
+    tracker._load()
+    assert tracker.snapshot.revision == revision
+    tracker.client.links_changed.return_value = False
+    tracker.refresh_if_due(watch_links=True)
+    assert not jobs
+    tracker.client.links_changed.return_value = True
+    data["sessions"][0].update(linked=["b"])
+    tracker.refresh_if_due(watch_links=True)
+    tracker.refresh_if_due(watch_links=True)
+    assert len(jobs) == 1
+    jobs.pop().run()
+    assert tracker.snapshot.revision != revision
+    assert tracker.snapshot.rows["codex", "thread"]["current"] == "two"
