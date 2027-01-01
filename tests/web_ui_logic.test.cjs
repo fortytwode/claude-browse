@@ -2227,10 +2227,30 @@ test("project row disambiguates names, hides linked repo, preserves repo on hove
   assert.equal(dialog.open, false);
 });
 
+test("project rows show the innermost session folder, falling back to the repo at its root", () => {
+  const { api } = trackerFixture({ current: null, linked: [] });
+  const repo = { repo_name: "team-operations", repo_path: "/repos/team-operations/" };
+  function row(session_cwd) {
+    return api.renderDesktopThread(activeTask({ ...repo, session_cwd, working_directory: "/other" }));
+  }
+  const nested = row("/repos/team-operations/teams/team-management/");
+  assert.equal(findByClass(nested, "desktop-thread-repo"), null);
+  assert.equal(findByClass(nested, "desktop-thread-folder").textContent, "team-management");
+  assert.equal(findByClass(nested, "desktop-thread-folder").title, "/repos/team-operations/teams/team-management");
+  assert.match(findByClass(nested, "desktop-project-picker").title, /team-operations\/teams\/team-management/);
+  for (const path of [repo.repo_path, null, ""]) {
+    assert.equal(findByClass(row(path), "desktop-thread-repo").textContent, repo.repo_name);
+    assert.equal(findByClass(row(path), "desktop-thread-folder"), null);
+  }
+  const ambiguous = trackerFixture({ current: null });
+  assert.equal(ambiguous.pick.children[0].textContent, "Choose project");
+  assert.equal(findByClass(ambiguous.row, "desktop-thread-folder").textContent, "reviews");
+});
+
 test("unlinked project picker searches, loads work only on choice, and links the exact work item", async () => {
   const { row, pick, open, saves } = trackerFixture({ current: null, linked: [] });
   assert.equal(pick.children[0].textContent, "Link project");
-  assert.equal(findByClass(row, "desktop-thread-repo").textContent, "team-ops");
+  assert.equal(findByClass(row, "desktop-thread-folder").textContent, "reviews");
   const dialog = open();
   const search = dialog.children[3].children[0];
   search.value = "trav";
@@ -2255,9 +2275,10 @@ test("tracker picker keeps ambiguous sessions distinct from uncaptured and unide
 });
 
 test("creating a project previews its shared work title and requires a selected space before submitting", async () => {
-  const { open, saves } = trackerFixture();
+  const { open, saves } = trackerFixture({ current: null, linked: [] });
   const dialog = open();
   findByClass(dialog, "tracker-new").click();
+  assert.match(findByClass(dialog, "tracker-location").textContent, /team-ops\/reviews/);
   const [name, space, folder, title] = dialog.children[3].children.filter(node => node.tagName === "LABEL").map(node => node.children[0]);
   assert.equal(title.value, "Task one");
   name.value = "Client onboarding";

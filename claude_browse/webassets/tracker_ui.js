@@ -175,7 +175,7 @@ window.createTrackerUI = function ({ el, trackerProjects, trackerItems, trackerS
     if (project) {
       var duplicate = projects.some(function (entry) { return entry.id !== project.id && entry.name === project.name; });
       label = duplicate ? trackerPath(project) : project.name;
-    } else line.append(repo, folder);
+    } else line.appendChild(folder.textContent ? folder : repo);
     var pick = el("button", "desktop-project-picker");
     pick.type = "button";
     pick.classList.toggle("is-linked", Boolean(project));
