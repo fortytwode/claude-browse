@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import os
 import plistlib
@@ -243,10 +244,14 @@ def check() -> tuple[bool, str]:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if "--check" in argv:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="check the installed app without changing it")
+    parser.add_argument("--open", action="store_true", help="open the app after ensuring it is installed")
+    args = parser.parse_args(argv)
+    if args.check:
         ok, status = check()
     else:
-        ok, status = install(open_after="--open" in argv)
+        ok, status = install(open_after=args.open)
     print(f"  {status}")
     return 0 if ok else 1
 
