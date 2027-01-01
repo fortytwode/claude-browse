@@ -83,3 +83,47 @@ def test_home_migration_refuses_to_replace_an_unrelated_app(installer):
     assert not ok
     assert "unrelated app" in status
     assert home_app.is_dir()
+
+
+def test_main_help_exits_without_installing_or_checking(installer, monkeypatch, capsys):
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("help must not install or check the app")
+
+    monkeypatch.setattr(installer, "install", unexpected)
+    monkeypatch.setattr(installer, "check", unexpected)
+
+    with pytest.raises(SystemExit) as exc:
+        installer.main(["--help"])
+
+    assert exc.value.code == 0
+    output = capsys.readouterr().out
+    assert "--check" in output
+    assert "--open" in output
+
+
+@pytest.mark.parametrize("flag", ["--unknown-option", "--o"])
+def test_main_unknown_option_exits_without_installing_or_checking(installer, monkeypatch, capsys, flag):
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("an unknown option must not install or check the app")
+
+    monkeypatch.setattr(installer, "install", unexpected)
+    monkeypatch.setattr(installer, "check", unexpected)
+
+    with pytest.raises(SystemExit) as exc:
+        installer.main([flag])
+
+    assert exc.value.code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
+
+
+def test_main_preserves_default_check_and_open_modes(installer, monkeypatch):
+    installed = []
+    checked = []
+    monkeypatch.setattr(installer, "install", lambda open_after=False: (installed.append(open_after) or (True, "ok")))
+    monkeypatch.setattr(installer, "check", lambda: (checked.append(True) or (True, "ok")))
+
+    assert installer.main([]) == 0
+    assert installer.main(["--open"]) == 0
+    assert installer.main(["--check"]) == 0
+    assert installed == [False, True]
+    assert checked == [True]
