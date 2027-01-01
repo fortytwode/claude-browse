@@ -1442,13 +1442,47 @@ def test_tracker_requires_desktop_server_token_and_known_task(web_server):
     server.tracker.save.return_value = {"pending": False}
     assert "tracker" not in _get_json(base + "/api/board")[1]
     assert _get_json(base + "/api/board?desktop=1")[1]["tracker"] == {"projects": []}
-    for url in (path, base + "/api/tracker/items"):
+    for url in (path, base + "/api/tracker/items", base + "/api/tracker/updates"):
         with pytest.raises(urllib.error.HTTPError) as error:
             _mutate_json(url, "POST", body, token="wrong")
         assert error.value.code == 403
     server.tracker.save.assert_not_called()
     assert _mutate_json(path, "POST", body)[1] == {"pending": False}
     assert server.tracker.save.call_args.args[0]["session_id"] == "tracker-thread"
+
+
+def test_tracker_updates_are_scoped_to_board_sessions(web_server, tmp_path):
+    from unittest.mock import Mock
+
+    from claude_browse.board.tracker import Tracker
+
+    base, server = web_server
+    thread = _board_thread("visible")
+    path = base + "/api/tracker/updates"
+    with pytest.raises(urllib.error.HTTPError) as error:
+        _mutate_json(path, "POST", {})
+    assert error.value.code == 404
+    client = Mock()
+    client.links_changed.return_value = False
+    client.catalog.return_value = {
+        "scope_id": "s", "spaces": [], "projects": [{"id": "p", "repositories": []}],
+        "items": [{"id": "work", "project_id": "p", "title": "Private work"}],
+        "sessions": [{"provider": "claude", "session_id": name, "association_id": "private-" + name,
+                      "linked": ["work"], "latest": None, "generation": 0}
+                     for name in ("visible", "unlisted")],
+    }
+    server.tracker = Tracker(client, tmp_path / "choices.json")
+    server.tracker._load()
+    result = _mutate_json(path, "POST", {"revision": "old"})[1]
+    assert result["rows"][thread["task_id"]][:2] == ["claude", "visible"]
+    assert result["rows"][thread["task_id"]][2]["current"] == "p"
+    assert all(text not in json.dumps(result) for text in ("unlisted", "private-", "Private work"))
+    assert _mutate_json(path, "POST", {"revision": result["tracker"]["revision"]})[1] == {}
+    client.links_changed.return_value = True
+    client.catalog.side_effect = RuntimeError("signed out")
+    assert _mutate_json(path, "POST", {"revision": result["tracker"]["revision"]})[1] == {
+        "tracker": {"status": "unavailable"}, "rows": {},
+    }
 
 
 def test_board_refresh_recovers_when_reconciliation_rekeys_after_snapshot(web_server, monkeypatch):

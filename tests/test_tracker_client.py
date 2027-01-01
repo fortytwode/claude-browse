@@ -101,6 +101,35 @@ def test_catalog_cache_requires_same_scope_and_all_linked_ids(registry):
         _read_catalog(client, path, {"scope": SCOPE, "known": ["one", "two"]})
 
 
+@pytest.mark.parametrize("journal", ["delete", "wal"])
+def test_external_links_trigger_refresh_only_for_accepted_local_changes(registry, monkeypatch, journal):
+    path, add = registry
+    client = TrackerClient()
+    meta = {"projects": [], "items": [], "spaces": []}
+    helper = Mock(side_effect=lambda *_: {"scope": SCOPE, "database": str(path),
+                                         "metadata": meta, "sessions": _sessions(path, SCOPE)})
+    monkeypatch.setattr(client, "_run", helper)
+    with sqlite3.connect(path) as writer:
+        writer.execute("PRAGMA journal_mode=" + journal)
+        client.catalog()
+        assert not client.links_changed()
+        add("unconfirmed", 1, state="pending")
+        add("other", 2, actor="other")
+        assert not client.links_changed()
+        add("one", 3, action="conversation.link")
+        assert client.links_changed()
+        client.catalog()
+        assert not client.links_changed()
+        add("one", 4, bound=False)
+        assert client.links_changed()
+        client.catalog()
+        writer.execute("DELETE FROM pb_session_bindings WHERE item_id='one'")
+        writer.commit()
+        assert client.links_changed()
+    writer.close()
+    assert helper.call_count == 3
+
+
 def test_mutations_use_verified_capture_and_only_requested_payloads(monkeypatch):
     client = TrackerClient()
     run = Mock(side_effect=[

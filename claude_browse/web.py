@@ -203,7 +203,7 @@ class _Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         try:
             body = self._read_json()
-            if parsed.path in ("/api/tracker/items", "/api/tracker/save"):
+            if parsed.path in ("/api/tracker/items", "/api/tracker/save", "/api/tracker/updates"):
                 self._tracker_request(parsed.path, body)
             elif parsed.path == "/api/shared-search":
                 query = body.get("q", "")
@@ -393,6 +393,25 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/tracker/items":
             self._send_json({"items": tracker.items(body.get("project_id"), body.get("scope_id"))})
+            return
+        if path == "/api/tracker/updates":
+            worker = tracker.refresh_if_due(watch_links=True)
+            if worker:
+                # Return fast refreshes in this response. Board reads never wait.
+                worker.join(timeout=1.5)
+            snapshot = tracker.snapshot
+            if not snapshot and body.get("revision"):
+                self._send_json({"tracker": {"status": "unavailable"}, "rows": {}})
+                return
+            if not snapshot or snapshot.revision == body.get("revision"):
+                self._send_json({})
+                return
+            # Only project existing board rows. Never expose the capture registry.
+            tasks = work_items.list_items(include_done=True)
+            catalog = snapshot.annotate(tasks)
+            rows = {t["task_id"]: [t["session_provider"], t["session_id"], t["tracker"]]
+                    for t in tasks if "tracker" in t}
+            self._send_json({"tracker": catalog, "rows": rows})
             return
         if not isinstance(body.get("task_id"), str):
             raise ValueError("Missing thread")

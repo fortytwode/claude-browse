@@ -28,6 +28,11 @@ for that conversation, or the repository name at its root. Hover to see the
 path. The project chooser keeps that path visible while you choose a Tracker
 space and optional folder. Linking replaces the folder label with the project.
 
+After a save, the board checks for the confirmed project immediately. While
+visible, it also checks for local conversation links once a second. A confirmed
+change can update the label without waiting for a full board refresh. Updates
+pause while you're editing or using the chooser and resume when you finish.
+
 Click a project name to switch between linked projects or **Link project**
 to choose a work item. Repo matches are suggestions. Creating a project or
 item shares the entered name and work title with Project Tracker. The conversation
@@ -39,7 +44,7 @@ or a later accepted checkpoint on linked work. A single project appears
 automatically. With multiple projects and no clear choice, use **Choose project**.
 Hover for the repository or search by its name. **Filters → Project** includes
 **Unlinked**. **Include previous projects** expands search and filtering to
-earlier links. When Tracker is unavailable, rows fall back to repository names.
+earlier links. When Tracker is unavailable, rows fall back to working folders.
 
 ## Install and run
 

@@ -97,7 +97,7 @@ def _read_catalog(client, database, cached):
     identity = client.me()
     scope = _scope(client, identity)
     sessions = _sessions(database, scope)
-    result = {"scope": scope, "sessions": sessions}
+    result = {"scope": scope, "sessions": sessions, "database": str(database)}
     linked = {item for s in sessions for item in s["linked"]}
     if scope != cached.get("scope") or linked.difference(cached.get("known", [])):
         board = client.snapshot()
@@ -116,6 +116,44 @@ class TrackerClient:
         self._cache = {}
         self._expires = 0
         self._metadata = {}
+        self._database = None
+        self._stamp = None
+        self._links = {}
+
+    @staticmethod
+    def _linked(sessions):
+        return {s["association_id"]: s for s in sessions if s["linked"]}
+
+    def links_changed(self):
+        """Probe local changes without starting the CLI for every session heartbeat."""
+        path = self._database
+        if not path:
+            return False
+        try:
+            def stamp(file):
+                try:
+                    stat = file.stat()
+                    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+                except FileNotFoundError:
+                    return None
+
+            stamp_now = stamp(path), stamp(path.with_name(path.name + "-wal"))
+            if self._stamp == stamp_now:
+                return False
+            # Only use this read as a hint. The isolated helper must confirm the
+            # signed-in account and the accepted bindings before anything is shown.
+            linked = self._linked(_sessions(path, self._cache["scope"]))
+            if any(set(row["linked"]).difference(self._links.get(key, {}).get("linked", []))
+                   for key, row in linked.items()):
+                # An existing item may have moved to a newly created project.
+                self.invalidate_metadata()
+            self._stamp = stamp_now
+            return linked != self._links
+        except (OSError, sqlite3.Error, ValueError):
+            return False  # Normal background refresh handles unavailable storage.
+
+    def invalidate_metadata(self):
+        self._expires = 0
 
     @staticmethod
     def _run(argv, payload=None):
@@ -149,6 +187,9 @@ class TrackerClient:
             cached = self._cache if time.monotonic() < self._expires else {}
             result = self._run(self._helper(), cached)
             sessions = result["sessions"]
+            if result.get("database"):
+                self._database = Path(result["database"])
+                self._links = self._linked(sessions)
             if "metadata" in result:
                 meta = result["metadata"]
                 # Remember invisible or archived items too, to avoid refetching every poll.
